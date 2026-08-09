@@ -13,13 +13,11 @@ import {
   CartesianGrid,
   Legend,
 } from "recharts";
-import {
-  fetchRpeEntries,
-  fetchWellnessEntries,
-  fetchRecords,
-  fetchAllExerciseLogs,
-  fetchAllSessionExerciseTargets,
-} from "@/lib/api";
+import { fetchRpeEntries, fetchWellnessEntries, fetchRecords } from "@/lib/api";
+// Let op: exercise_logs/session_exercise_targets (de gelogde tijden/gewichten per
+// oefening) worden bewust niet getoond in dit overzicht - ze staan wel gewoon in de
+// database (zie lib/api.js: fetchAllExerciseLogs/fetchAllSessionExerciseTargets) voor
+// toekomstige uitbreidingen.
 import { formatDateNL } from "@/lib/date";
 import {
   withLoad,
@@ -76,8 +74,6 @@ export default function OverviewDashboard() {
   const [rpeEntries, setRpeEntries] = useState([]);
   const [wellnessEntries, setWellnessEntries] = useState([]);
   const [records, setRecords] = useState([]);
-  const [exerciseLogs, setExerciseLogs] = useState([]);
-  const [exerciseTargets, setExerciseTargets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [athlete, setAthlete] = useState("");
@@ -91,18 +87,10 @@ export default function OverviewDashboard() {
     setLoading(true);
     setError("");
     try {
-      const [rpe, wellness, recs, exLogs, exTargets] = await Promise.all([
-        fetchRpeEntries(),
-        fetchWellnessEntries(),
-        fetchRecords(),
-        fetchAllExerciseLogs(),
-        fetchAllSessionExerciseTargets(),
-      ]);
+      const [rpe, wellness, recs] = await Promise.all([fetchRpeEntries(), fetchWellnessEntries(), fetchRecords()]);
       setRpeEntries(rpe);
       setWellnessEntries(wellness);
       setRecords(recs);
-      setExerciseLogs(exLogs);
-      setExerciseTargets(exTargets);
     } catch (err) {
       setError("Kon overzicht niet laden: " + err.message);
     } finally {
@@ -115,9 +103,8 @@ export default function OverviewDashboard() {
     rpeEntries.forEach((e) => set.add(e.initials));
     wellnessEntries.forEach((e) => set.add(e.initials));
     records.forEach((e) => set.add(e.initials));
-    exerciseLogs.forEach((e) => set.add(e.initials));
     return [...set].sort();
-  }, [rpeEntries, wellnessEntries, records, exerciseLogs]);
+  }, [rpeEntries, wellnessEntries, records]);
 
   useEffect(() => {
     if (!athlete && athletes.length > 0) setAthlete(athletes[0]);
@@ -177,87 +164,6 @@ export default function OverviewDashboard() {
   const mas = useMemo(() => computeMAS(athleteRecords), [athleteRecords]);
   const asr = useMemo(() => computeASR(mss, mas), [mss, mas]);
 
-  const rpeBySessionId = useMemo(() => {
-    const map = new Map();
-    athleteRpe.forEach((e) => map.set(e.session_id, e.rpe));
-    return map;
-  }, [athleteRpe]);
-
-  const athleteExerciseLogs = useMemo(
-    () => exerciseLogs.filter((l) => l.initials === athlete && l.exercise?.session),
-    [exerciseLogs, athlete]
-  );
-
-  // Doelwaarde (afstand/reps/etc.) per (session_exercise_id, positie), voor context bij
-  // elke gelogde herhaling/set.
-  const targetByKey = useMemo(() => {
-    const map = new Map();
-    exerciseTargets.forEach((t) => map.set(`${t.session_exercise_id}_${t.position}`, t));
-    return map;
-  }, [exerciseTargets]);
-
-  // Groepeert alle loggegevens per oefening (op naam+soort+afstand voor sprint, of
-  // naam+soort+reps voor kracht). Dat laatste is belangrijk: bij een ladder (50-60-70-90m)
-  // of piramide (10x40, 8x50, ...) heeft elke herhaling/set een eigen doelwaarde, en een
-  // 50m-tijd mag nooit naast een 90m-tijd beland als "trager/sneller" (appels/peren).
-  // Het "afwijking"-signaal vergelijkt de sessie van de laatste dag met het gemiddelde
-  // van eerdere sessiedagen (niet losse sets binnen dezelfde dag met elkaar).
-  const exercisePerformance = useMemo(() => {
-    const groups = new Map();
-    athleteExerciseLogs.forEach((log) => {
-      const ex = log.exercise;
-      const value = ex.kind === "sprint" ? log.value_time : log.value_weight;
-      if (value == null) return;
-      const target = targetByKey.get(`${ex.id}_${log.set_number}`);
-      const distinguisher = ex.kind === "sprint" ? target?.target_distance ?? "?" : target?.target_reps ?? "?";
-      const unitLabel = ex.kind === "sprint" ? `${distinguisher}m` : `${distinguisher} reps`;
-      const key = `${ex.name}__${ex.kind}__${distinguisher}`;
-      if (!groups.has(key)) {
-        groups.set(key, { name: ex.name, kind: ex.kind, label: `${ex.name} (${unitLabel})`, entries: [] });
-      }
-      groups.get(key).entries.push({
-        date: ex.session.date,
-        value,
-        setNumber: log.set_number,
-        repsCompleted: log.reps_completed,
-        rpe: rpeBySessionId.get(ex.session_id),
-      });
-    });
-
-    return [...groups.values()]
-      .map((g) => {
-        const sorted = [...g.entries].sort((a, b) => new Date(a.date) - new Date(b.date));
-
-        // Gemiddelde waarde per unieke sessiedag, in chronologische volgorde.
-        const perDay = new Map();
-        sorted.forEach((e) => {
-          if (!perDay.has(e.date)) perDay.set(e.date, []);
-          perDay.get(e.date).push(e.value);
-        });
-        const dayAverages = [...perDay.entries()]
-          .sort((a, b) => new Date(a[0]) - new Date(b[0]))
-          .map(([date, values]) => values.reduce((sum, v) => sum + v, 0) / values.length);
-
-        let flag = null;
-        if (dayAverages.length >= 2) {
-          const latest = dayAverages[dayAverages.length - 1];
-          const prior = dayAverages.slice(0, -1);
-          const avg = prior.reduce((sum, v) => sum + v, 0) / prior.length;
-          const diffRatio = avg === 0 ? 0 : (latest - avg) / avg;
-          if (g.kind === "sprint") {
-            if (diffRatio > 0.05) flag = { label: "Trager dan gebruikelijk", tone: "amber" };
-            else if (diffRatio < -0.05) flag = { label: "Sneller dan gebruikelijk", tone: "good" };
-          } else if (diffRatio > 0.05) {
-            flag = { label: "Zwaarder dan gebruikelijk", tone: "good" };
-          } else if (diffRatio < -0.05) {
-            flag = { label: "Lichter dan gebruikelijk", tone: "amber" };
-          }
-        }
-        return { ...g, entries: sorted, flag };
-      })
-      .sort((a, b) => a.label.localeCompare(b.label));
-  }, [athleteExerciseLogs, rpeBySessionId, targetByKey]);
-
   const allMeasurements = useMemo(() => {
     const rows = [];
     athleteRpe.forEach((e) =>
@@ -287,25 +193,8 @@ export default function OverviewDashboard() {
       else detail += ` - ${r.height} cm`;
       rows.push({ id: `record-${r.id}`, date: r.date, type: detail.split(" - ")[0], detail });
     });
-    athleteExerciseLogs.forEach((log) => {
-      const ex = log.exercise;
-      const target = targetByKey.get(`${ex.id}_${log.set_number}`);
-      const value = ex.kind === "sprint" ? `${log.value_time}s` : `${log.value_weight}kg${log.reps_completed != null ? ` x ${log.reps_completed} reps` : ""}`;
-      const goal =
-        ex.kind === "sprint" && target?.target_distance != null
-          ? ` (${target.target_distance}m)`
-          : ex.kind === "strength" && target?.target_reps != null
-          ? ` (doel ${target.target_reps} reps)`
-          : "";
-      rows.push({
-        id: `exercise-${log.id}`,
-        date: ex.session.date,
-        type: ex.name,
-        detail: `${ex.kind === "sprint" ? "Herhaling" : "Set"} ${log.set_number}${goal}: ${value}`,
-      });
-    });
     return rows.sort((a, b) => new Date(b.date) - new Date(a.date));
-  }, [athleteRpe, athleteWellness, athleteRecords, athleteExerciseLogs, targetByKey]);
+  }, [athleteRpe, athleteWellness, athleteRecords]);
 
   function toggleRow(id) {
     setExpandedRows((prev) => {
@@ -454,87 +343,6 @@ export default function OverviewDashboard() {
               </div>
             )}
             {wellnessChartData.length === 0 && <p className="text-sm text-subtext">Nog geen welzijnsdata.</p>}
-          </section>
-
-          {/* Prestaties per oefening (sprinttijden / krachtgewichten uit sessies) */}
-          <section className="space-y-3">
-            <h2 className="font-semibold text-fg">Prestaties per oefening</h2>
-            {exercisePerformance.length === 0 ? (
-              <p className="text-sm text-subtext">Nog geen gelogde tijden of gewichten uit sessies.</p>
-            ) : (
-              <div className="space-y-4">
-                {exercisePerformance.map((g) => {
-                  const unit = g.kind === "sprint" ? "s" : "kg";
-                  const chartData = g.entries.map((e) => ({
-                    date: formatDateNL(e.date),
-                    value: e.value,
-                  }));
-                  return (
-                    <div key={g.label} className="rounded-xl bg-panel p-4">
-                      <div className="mb-2 flex items-center justify-between gap-3">
-                        <p className="font-medium text-fg">
-                          {g.label} <span className="text-xs text-subtext">({g.kind === "sprint" ? "sprint" : "kracht"})</span>
-                        </p>
-                        {g.flag && (
-                          <span
-                            className={`shrink-0 rounded px-2 py-1 text-xs font-medium ${
-                              g.flag.tone === "good" ? "bg-lime/10 text-lime" : "bg-amber-500/10 text-amber-300"
-                            }`}
-                          >
-                            {g.flag.label}
-                          </span>
-                        )}
-                      </div>
-
-                      {chartData.length > 1 && (
-                        <div className="mb-3 h-40">
-                          <ResponsiveContainer width="100%" height="100%">
-                            <LineChart data={chartData}>
-                              <CartesianGrid strokeDasharray="3 3" stroke="#ffffff1a" />
-                              <XAxis dataKey="date" stroke="#7E9296" fontSize={11} />
-                              <YAxis stroke="#7E9296" fontSize={11} domain={["auto", "auto"]} />
-                              <Tooltip contentStyle={{ background: "#0B1B24", border: "none", color: "#EEF3F1" }} />
-                              <Line type="monotone" dataKey="value" stroke="#C7F23D" strokeWidth={2} dot />
-                            </LineChart>
-                          </ResponsiveContainer>
-                        </div>
-                      )}
-                      {g.kind === "sprint" && <p className="mb-2 text-xs text-subtext">Lager = sneller.</p>}
-
-                      <div className="overflow-hidden rounded-lg border border-white/5">
-                        <table className="w-full text-left text-xs">
-                          <thead>
-                            <tr className="text-subtext">
-                              <th className="px-3 py-1.5">Datum</th>
-                              <th className="px-3 py-1.5">{g.kind === "sprint" ? "Herh." : "Set"}</th>
-                              <th className="px-3 py-1.5">Waarde</th>
-                              {g.kind === "strength" && <th className="px-3 py-1.5">Reps</th>}
-                              <th className="px-3 py-1.5">RPE die dag</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {[...g.entries]
-                              .sort((a, b) => new Date(b.date) - new Date(a.date))
-                              .map((e, i) => (
-                                <tr key={i} className="border-t border-white/5 text-fg">
-                                  <td className="px-3 py-1.5">{formatDateNL(e.date)}</td>
-                                  <td className="px-3 py-1.5">{e.setNumber}</td>
-                                  <td className="px-3 py-1.5">
-                                    {e.value}
-                                    {unit}
-                                  </td>
-                                  {g.kind === "strength" && <td className="px-3 py-1.5">{e.repsCompleted ?? "—"}</td>}
-                                  <td className="px-3 py-1.5 text-subtext">{e.rpe ?? "—"}</td>
-                                </tr>
-                              ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
           </section>
 
           {/* Wedstrijd PR's */}
