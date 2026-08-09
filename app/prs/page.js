@@ -4,14 +4,16 @@ import { useEffect, useMemo, useState } from "react";
 import PinGate from "@/components/PinGate";
 import InitialsLock from "@/components/InitialsLock";
 import ConfirmDialog from "@/components/ConfirmDialog";
+import ButtonGroup from "@/components/ButtonGroup";
 import {
   ATHLETE_PIN,
   RECORD_TYPE_LABELS,
-  RECORD_TYPES,
+  TEST_TYPES,
   WEDSTRIJD_EVENTS,
   SEASON_LABELS,
   START_TYPE_LABELS,
   JUMP_TYPES,
+  PR_CATEGORY_LABELS,
 } from "@/lib/constants";
 import { fetchRecords, createRecord, deleteRecord } from "@/lib/api";
 import { todayStr, formatDateNL } from "@/lib/date";
@@ -24,24 +26,21 @@ import {
   computeMAS,
 } from "@/lib/calculations";
 
-function PbCard({ label, value, sub }) {
-  return (
-    <div className="rounded-lg border border-white/10 bg-bg px-3 py-2">
-      <p className="text-xs text-subtext">{label}</p>
-      <p className="text-sm font-semibold text-fg">{value}</p>
-      {sub && <p className="text-xs text-subtext">{sub}</p>}
-    </div>
-  );
-}
+const CATEGORY_OPTIONS = Object.entries(PR_CATEGORY_LABELS).map(([value, label]) => ({ value, label }));
+const SEASON_OPTIONS = Object.entries(SEASON_LABELS).map(([value, label]) => ({ value, label }));
+const TEST_TYPE_OPTIONS = Object.entries(TEST_TYPES).map(([value, label]) => ({ value, label }));
+const START_TYPE_OPTIONS = Object.entries(START_TYPE_LABELS).map(([value, label]) => ({ value, label }));
 
 const EMPTY_FORM = {
-  type: "sprint",
+  category: "wedstrijd",
+  type: "wedstrijd",
   date: todayStr(),
   season: "outdoor",
   event: WEDSTRIJD_EVENTS.outdoor[0],
   distance: "",
   startType: "staand",
   height: "",
+  boxHeight: "",
   duration: "",
 };
 
@@ -54,6 +53,9 @@ function describeRecord(r) {
   }
   if (r.type === "mas") {
     return `${r.distance}m`;
+  }
+  if (r.type === "dj") {
+    return `${r.box_height != null ? `box ${r.box_height}cm - ` : ""}${r.height} cm`;
   }
   if (JUMP_TYPES.includes(r.type)) {
     return `${r.height} cm`;
@@ -68,6 +70,16 @@ function recordResult(r) {
   const kmh = msToKmh(speed);
   const speedStr = speed != null ? ` (${speed.toFixed(2)} m/s / ${kmh.toFixed(1)} km/u)` : "";
   return `${r.duration}s${speedStr}`;
+}
+
+function PbCard({ label, value, sub }) {
+  return (
+    <div className="rounded-lg border border-white/10 bg-bg px-3 py-2">
+      <p className="text-xs text-subtext">{label}</p>
+      <p className="text-sm font-semibold text-fg">{value}</p>
+      {sub && <p className="text-xs text-subtext">{sub}</p>}
+    </div>
+  );
 }
 
 function RecordFormContent() {
@@ -110,10 +122,13 @@ function RecordFormContent() {
   function update(field, value) {
     setForm((f) => {
       const next = { ...f, [field]: value };
-      if (field === "type") {
+      if (field === "category") {
         if (value === "wedstrijd") {
+          next.type = "wedstrijd";
           next.season = "outdoor";
           next.event = WEDSTRIJD_EVENTS.outdoor[0];
+        } else {
+          next.type = "sprint";
         }
       }
       if (field === "season") {
@@ -142,6 +157,10 @@ function RecordFormContent() {
       if (!form.distance || !form.duration) throw new Error("Vul afstand en tijd in.");
       return { ...base, distance: Number(form.distance), duration: Number(form.duration) };
     }
+    if (form.type === "dj") {
+      if (!form.height || !form.boxHeight) throw new Error("Vul boxhoogte en spronghoogte in.");
+      return { ...base, box_height: Number(form.boxHeight), height: Number(form.height) };
+    }
     if (JUMP_TYPES.includes(form.type)) {
       if (!form.height) throw new Error("Vul een hoogte (cm) in.");
       return { ...base, height: Number(form.height) };
@@ -164,7 +183,7 @@ function RecordFormContent() {
       const payload = buildPayload();
       await createRecord(payload);
       setSuccess("Record opgeslagen.");
-      setForm((f) => ({ ...EMPTY_FORM, type: f.type, date: f.date }));
+      setForm((f) => ({ ...EMPTY_FORM, category: f.category, type: f.type, date: f.date }));
       await loadRecords();
     } catch (err) {
       setError("Opslaan mislukt: " + err.message);
@@ -201,18 +220,7 @@ function RecordFormContent() {
 
       <form onSubmit={handleSubmit} className="space-y-4 rounded-xl bg-panel p-4">
         <div>
-          <label className="mb-2 block text-sm text-subtext">Type</label>
-          <select
-            value={form.type}
-            onChange={(e) => update("type", e.target.value)}
-            className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
-          >
-            {RECORD_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {RECORD_TYPE_LABELS[t]}
-              </option>
-            ))}
-          </select>
+          <ButtonGroup options={CATEGORY_OPTIONS} value={form.category} onChange={(v) => update("category", v)} columns={2} />
         </div>
 
         <div>
@@ -225,41 +233,27 @@ function RecordFormContent() {
           />
         </div>
 
-        {form.type === "wedstrijd" && (
+        {form.category === "wedstrijd" && (
           <>
             <div>
               <label className="mb-2 block text-sm text-subtext">Seizoen</label>
-              <select
-                value={form.season}
-                onChange={(e) => update("season", e.target.value)}
-                className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
-              >
-                {Object.entries(SEASON_LABELS).map(([k, label]) => (
-                  <option key={k} value={k}>
-                    {label}
-                  </option>
-                ))}
-              </select>
+              <ButtonGroup options={SEASON_OPTIONS} value={form.season} onChange={(v) => update("season", v)} columns={2} />
             </div>
             <div>
               <label className="mb-2 block text-sm text-subtext">Onderdeel</label>
-              <select
+              <ButtonGroup
+                options={WEDSTRIJD_EVENTS[form.season].map((ev) => ({ value: ev, label: ev }))}
                 value={form.event}
-                onChange={(e) => update("event", e.target.value)}
-                className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
-              >
-                {WEDSTRIJD_EVENTS[form.season].map((ev) => (
-                  <option key={ev} value={ev}>
-                    {ev}
-                  </option>
-                ))}
-              </select>
+                onChange={(v) => update("event", v)}
+                columns={3}
+              />
             </div>
             <div>
               <label className="mb-2 block text-sm text-subtext">Tijd (seconden)</label>
               <input
                 type="number"
                 step="0.01"
+                placeholder="bv. 7.89"
                 value={form.duration}
                 onChange={(e) => update("duration", e.target.value)}
                 className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
@@ -268,81 +262,115 @@ function RecordFormContent() {
           </>
         )}
 
-        {form.type === "sprint" && (
+        {form.category === "test" && (
           <>
             <div>
-              <label className="mb-2 block text-sm text-subtext">Afstand (m)</label>
-              <input
-                type="number"
-                step="0.1"
-                value={form.distance}
-                onChange={(e) => update("distance", e.target.value)}
-                className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
-              />
+              <label className="mb-2 block text-sm text-subtext">Type</label>
+              <ButtonGroup options={TEST_TYPE_OPTIONS} value={form.type} onChange={(v) => update("type", v)} columns={2} />
             </div>
-            <div>
-              <label className="mb-2 block text-sm text-subtext">Startsoort</label>
-              <select
-                value={form.startType}
-                onChange={(e) => update("startType", e.target.value)}
-                className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
-              >
-                {Object.entries(START_TYPE_LABELS).map(([k, label]) => (
-                  <option key={k} value={k}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="mb-2 block text-sm text-subtext">Tijd (seconden)</label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.duration}
-                onChange={(e) => update("duration", e.target.value)}
-                className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
-              />
-            </div>
-          </>
-        )}
 
-        {form.type === "mas" && (
-          <>
-            <div>
-              <label className="mb-2 block text-sm text-subtext">Afstand (m)</label>
-              <input
-                type="number"
-                step="0.1"
-                value={form.distance}
-                onChange={(e) => update("distance", e.target.value)}
-                className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
-              />
-            </div>
-            <div>
-              <label className="mb-2 block text-sm text-subtext">Tijd (seconden)</label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.duration}
-                onChange={(e) => update("duration", e.target.value)}
-                className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
-              />
-            </div>
-          </>
-        )}
+            {form.type === "sprint" && (
+              <>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="mb-2 block text-sm text-subtext">Afstand (m)</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      placeholder="bv. 30"
+                      value={form.distance}
+                      onChange={(e) => update("distance", e.target.value)}
+                      className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-2 block text-sm text-subtext">Tijd (s)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      placeholder="bv. 4.12"
+                      value={form.duration}
+                      onChange={(e) => update("duration", e.target.value)}
+                      className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-2 block text-sm text-subtext">Starttype</label>
+                  <ButtonGroup
+                    options={START_TYPE_OPTIONS}
+                    value={form.startType}
+                    onChange={(v) => update("startType", v)}
+                    columns={2}
+                  />
+                </div>
+              </>
+            )}
 
-        {JUMP_TYPES.includes(form.type) && (
-          <div>
-            <label className="mb-2 block text-sm text-subtext">Hoogte (cm)</label>
-            <input
-              type="number"
-              step="0.1"
-              value={form.height}
-              onChange={(e) => update("height", e.target.value)}
-              className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
-            />
-          </div>
+            {form.type === "mas" && (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-2 block text-sm text-subtext">Afstand (m)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={form.distance}
+                    onChange={(e) => update("distance", e.target.value)}
+                    className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
+                  />
+                </div>
+                <div>
+                  <label className="mb-2 block text-sm text-subtext">Tijd (s)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={form.duration}
+                    onChange={(e) => update("duration", e.target.value)}
+                    className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
+                  />
+                </div>
+              </div>
+            )}
+
+            {(form.type === "sj" || form.type === "cmj") && (
+              <div>
+                <label className="mb-2 block text-sm text-subtext">Spronghoogte (cm)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={form.height}
+                  onChange={(e) => update("height", e.target.value)}
+                  className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
+                />
+              </div>
+            )}
+
+            {form.type === "dj" && (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-2 block text-sm text-subtext">Boxhoogte (cm)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    placeholder="vanaf welke hoogte"
+                    value={form.boxHeight}
+                    onChange={(e) => update("boxHeight", e.target.value)}
+                    className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
+                  />
+                </div>
+                <div>
+                  <label className="mb-2 block text-sm text-subtext">Spronghoogte (cm)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={form.height}
+                    onChange={(e) => update("height", e.target.value)}
+                    className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
+                  />
+                </div>
+              </div>
+            )}
+          </>
         )}
 
         {error && <p className="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-300">{error}</p>}
@@ -397,11 +425,13 @@ function RecordFormContent() {
               <PbCard label="Time Trial (MAS)" value={mas != null ? `${mas.toFixed(2)} m/s` : "—"} />
               <PbCard label="Squat Jump" value={jumpPBs.sj ? `${jumpPBs.sj.height} cm` : "—"} />
               <PbCard label="Countermovement Jump" value={jumpPBs.cmj ? `${jumpPBs.cmj.height} cm` : "—"} />
-              <PbCard label="Drop Jump" value={jumpPBs.dj ? `${jumpPBs.dj.height} cm` : "—"} />
+              <PbCard
+                label="Drop Jump"
+                value={jumpPBs.dj ? `${jumpPBs.dj.height} cm` : "—"}
+                sub={jumpPBs.dj?.box_height != null ? `vanaf box ${jumpPBs.dj.box_height} cm` : null}
+              />
             </div>
-            {sprintPBs.length === 0 && (
-              <p className="mt-2 text-xs text-subtext">Nog geen sprintresultaten.</p>
-            )}
+            {sprintPBs.length === 0 && <p className="mt-2 text-xs text-subtext">Nog geen sprintresultaten.</p>}
           </div>
         </>
       )}

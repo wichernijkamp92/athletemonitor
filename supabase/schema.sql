@@ -70,6 +70,13 @@ alter table sessions add constraint sessions_training_focus_check
   check (training_focus is null or training_focus in ('acceleratie', 'speed', 'speed_endurance', 'ext_tempos', 'aeroob'));
 
 -- ============================================================
+-- Migratie: boxhoogte bij Drop Jump (toegevoegd na de eerste versie van dit schema)
+-- ============================================================
+-- Alleen relevant bij records.type = 'dj' - de hoogte van de box waarvandaan wordt
+-- afgesprongen, naast het bestaande "height"-veld (de bereikte spronghoogte). Idempotent.
+alter table records add column if not exists box_height numeric;
+
+-- ============================================================
 -- Indexen
 -- ============================================================
 create index if not exists idx_rpe_initials on rpe_entries(initials);

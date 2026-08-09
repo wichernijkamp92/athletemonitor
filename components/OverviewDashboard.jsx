@@ -393,7 +393,11 @@ export default function OverviewDashboard() {
             <div className="grid grid-cols-3 gap-3">
               <Card label="Squat Jump" value={jumpPBs.sj ? `${jumpPBs.sj.height} cm` : "—"} />
               <Card label="Countermovement Jump" value={jumpPBs.cmj ? `${jumpPBs.cmj.height} cm` : "—"} />
-              <Card label="Drop Jump" value={jumpPBs.dj ? `${jumpPBs.dj.height} cm` : "—"} />
+              <Card
+                label="Drop Jump"
+                value={jumpPBs.dj ? `${jumpPBs.dj.height} cm` : "—"}
+                sub={jumpPBs.dj?.box_height != null ? `vanaf box ${jumpPBs.dj.box_height} cm` : null}
+              />
             </div>
           </section>
 
