@@ -13,7 +13,13 @@ import {
   CartesianGrid,
   Legend,
 } from "recharts";
-import { fetchRpeEntries, fetchWellnessEntries, fetchRecords, fetchAllExerciseLogs } from "@/lib/api";
+import {
+  fetchRpeEntries,
+  fetchWellnessEntries,
+  fetchRecords,
+  fetchAllExerciseLogs,
+  fetchAllSessionExerciseTargets,
+} from "@/lib/api";
 import { formatDateNL } from "@/lib/date";
 import {
   withLoad,
@@ -71,6 +77,7 @@ export default function OverviewDashboard() {
   const [wellnessEntries, setWellnessEntries] = useState([]);
   const [records, setRecords] = useState([]);
   const [exerciseLogs, setExerciseLogs] = useState([]);
+  const [exerciseTargets, setExerciseTargets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [athlete, setAthlete] = useState("");
@@ -84,16 +91,18 @@ export default function OverviewDashboard() {
     setLoading(true);
     setError("");
     try {
-      const [rpe, wellness, recs, exLogs] = await Promise.all([
+      const [rpe, wellness, recs, exLogs, exTargets] = await Promise.all([
         fetchRpeEntries(),
         fetchWellnessEntries(),
         fetchRecords(),
         fetchAllExerciseLogs(),
+        fetchAllSessionExerciseTargets(),
       ]);
       setRpeEntries(rpe);
       setWellnessEntries(wellness);
       setRecords(recs);
       setExerciseLogs(exLogs);
+      setExerciseTargets(exTargets);
     } catch (err) {
       setError("Kon overzicht niet laden: " + err.message);
     } finally {
@@ -179,18 +188,33 @@ export default function OverviewDashboard() {
     [exerciseLogs, athlete]
   );
 
-  // Groepeert alle loggegevens per oefening (op naam+soort). Het "afwijking"-signaal
-  // vergelijkt de sessie van de laatste dag met het gemiddelde van eerdere sessiedagen
-  // (niet losse sets binnen dezelfde dag met elkaar - dat zou willekeurig zijn, want de
-  // volgorde van sets binnen één dag zegt niets over progressie).
+  // Doelwaarde (afstand/reps/etc.) per (session_exercise_id, positie), voor context bij
+  // elke gelogde herhaling/set.
+  const targetByKey = useMemo(() => {
+    const map = new Map();
+    exerciseTargets.forEach((t) => map.set(`${t.session_exercise_id}_${t.position}`, t));
+    return map;
+  }, [exerciseTargets]);
+
+  // Groepeert alle loggegevens per oefening (op naam+soort+afstand voor sprint, of
+  // naam+soort+reps voor kracht). Dat laatste is belangrijk: bij een ladder (50-60-70-90m)
+  // of piramide (10x40, 8x50, ...) heeft elke herhaling/set een eigen doelwaarde, en een
+  // 50m-tijd mag nooit naast een 90m-tijd beland als "trager/sneller" (appels/peren).
+  // Het "afwijking"-signaal vergelijkt de sessie van de laatste dag met het gemiddelde
+  // van eerdere sessiedagen (niet losse sets binnen dezelfde dag met elkaar).
   const exercisePerformance = useMemo(() => {
     const groups = new Map();
     athleteExerciseLogs.forEach((log) => {
       const ex = log.exercise;
       const value = ex.kind === "sprint" ? log.value_time : log.value_weight;
       if (value == null) return;
-      const key = `${ex.name}__${ex.kind}`;
-      if (!groups.has(key)) groups.set(key, { name: ex.name, kind: ex.kind, entries: [] });
+      const target = targetByKey.get(`${ex.id}_${log.set_number}`);
+      const distinguisher = ex.kind === "sprint" ? target?.target_distance ?? "?" : target?.target_reps ?? "?";
+      const unitLabel = ex.kind === "sprint" ? `${distinguisher}m` : `${distinguisher} reps`;
+      const key = `${ex.name}__${ex.kind}__${distinguisher}`;
+      if (!groups.has(key)) {
+        groups.set(key, { name: ex.name, kind: ex.kind, label: `${ex.name} (${unitLabel})`, entries: [] });
+      }
       groups.get(key).entries.push({
         date: ex.session.date,
         value,
@@ -231,8 +255,8 @@ export default function OverviewDashboard() {
         }
         return { ...g, entries: sorted, flag };
       })
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [athleteExerciseLogs, rpeBySessionId]);
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [athleteExerciseLogs, rpeBySessionId, targetByKey]);
 
   const allMeasurements = useMemo(() => {
     const rows = [];
@@ -265,16 +289,23 @@ export default function OverviewDashboard() {
     });
     athleteExerciseLogs.forEach((log) => {
       const ex = log.exercise;
+      const target = targetByKey.get(`${ex.id}_${log.set_number}`);
       const value = ex.kind === "sprint" ? `${log.value_time}s` : `${log.value_weight}kg${log.reps_completed != null ? ` x ${log.reps_completed} reps` : ""}`;
+      const goal =
+        ex.kind === "sprint" && target?.target_distance != null
+          ? ` (${target.target_distance}m)`
+          : ex.kind === "strength" && target?.target_reps != null
+          ? ` (doel ${target.target_reps} reps)`
+          : "";
       rows.push({
         id: `exercise-${log.id}`,
         date: ex.session.date,
         type: ex.name,
-        detail: `${ex.kind === "sprint" ? "Herhaling" : "Set"} ${log.set_number}: ${value}`,
+        detail: `${ex.kind === "sprint" ? "Herhaling" : "Set"} ${log.set_number}${goal}: ${value}`,
       });
     });
     return rows.sort((a, b) => new Date(b.date) - new Date(a.date));
-  }, [athleteRpe, athleteWellness, athleteRecords, athleteExerciseLogs]);
+  }, [athleteRpe, athleteWellness, athleteRecords, athleteExerciseLogs, targetByKey]);
 
   function toggleRow(id) {
     setExpandedRows((prev) => {
@@ -439,10 +470,10 @@ export default function OverviewDashboard() {
                     value: e.value,
                   }));
                   return (
-                    <div key={`${g.name}-${g.kind}`} className="rounded-xl bg-panel p-4">
+                    <div key={g.label} className="rounded-xl bg-panel p-4">
                       <div className="mb-2 flex items-center justify-between gap-3">
                         <p className="font-medium text-fg">
-                          {g.name} <span className="text-xs text-subtext">({g.kind === "sprint" ? "sprint" : "kracht"})</span>
+                          {g.label} <span className="text-xs text-subtext">({g.kind === "sprint" ? "sprint" : "kracht"})</span>
                         </p>
                         {g.flag && (
                           <span

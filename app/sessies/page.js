@@ -18,6 +18,7 @@ import {
   updateSession,
   deleteSession,
   fetchSessionExercises,
+  fetchSessionExerciseTargets,
   replaceSessionExercises,
 } from "@/lib/api";
 import { todayStr, formatDateNL } from "@/lib/date";
@@ -46,33 +47,66 @@ function sessionSummary(s) {
   return `${parts.join(" - ")} (${s.duration} min)`;
 }
 
-function exerciseSummary(ex) {
+// Vat de doelwaarden van een oefening samen tot leesbare tekst. Zijn alle rijen
+// identiek (rechte sets), dan "Nx 150m"; verschillen ze (ladder/piramide), dan wordt de
+// hele reeks uitgeschreven (bv. "50m-60m-70m-90m").
+function summarizeTargets(ex, targets) {
+  if (!targets || targets.length === 0) return ex.name;
+  const first = targets[0];
+
   if (ex.kind === "sprint") {
-    return `${ex.name}: ${ex.sets}x${ex.target_distance ? ` ${ex.target_distance}m` : ""}${
-      ex.target_time ? ` in ${ex.target_time}s` : ""
-    }${ex.rest_note ? `, ${ex.rest_note}` : ""}`;
+    const allSame = targets.every((t) => t.target_distance === first.target_distance && t.target_time === first.target_time);
+    if (allSame) {
+      const dist = first.target_distance ? ` ${first.target_distance}m` : "";
+      const time = first.target_time ? ` in ${first.target_time}s` : "";
+      const rest = first.rest_note ? `, ${first.rest_note}` : "";
+      return `${ex.name}: ${targets.length}x${dist}${time}${rest}`;
+    }
+    const list = targets.map((t) => (t.target_distance != null ? `${t.target_distance}m` : "?")).join("-");
+    return `${ex.name}: ${list}`;
   }
-  return `${ex.name}: ${ex.sets}x${ex.target_reps || "?"}${ex.target_weight ? ` @ ${ex.target_weight}kg` : ""}${
-    ex.rest_note ? `, ${ex.rest_note}` : ""
-  }`;
+
+  const allSame = targets.every((t) => t.target_reps === first.target_reps && t.target_weight === first.target_weight);
+  if (allSame) {
+    const weight = first.target_weight ? ` @ ${first.target_weight}kg` : "";
+    const rest = first.rest_note ? `, ${first.rest_note}` : "";
+    return `${ex.name}: ${targets.length}x${first.target_reps || "?"}${weight}${rest}`;
+  }
+  const list = targets.map((t) => `${t.target_reps ?? "?"}x${t.target_weight ?? "?"}kg`).join(", ");
+  return `${ex.name}: ${list}`;
 }
 
-// Bouwt een leesbare tekstsamenvatting van de oefeningen, zodat die met één klik in het
-// vrije "Inhoud"-veld gezet kan worden - handig zodat atleten in één oogopslag het hele
-// schema zien, ook zonder de gestructureerde oefeningen-blokken open te vouwen.
+// Bouwt een leesbare tekstsamenvatting van de oefeningen uit de lokale bewerk-state,
+// zodat die met één klik in het vrije "Inhoud"-veld gezet kan worden.
 function buildContentFromExercises(exercises) {
   return exercises
-    .filter((ex) => ex.name.trim())
+    .filter((ex) => ex.name.trim() && ex.targets.length > 0)
     .map((ex) => {
+      const first = ex.targets[0];
       if (ex.kind === "sprint") {
-        const dist = ex.targetDistance ? ` ${ex.targetDistance}m` : "";
-        const time = ex.targetTime ? ` in ${ex.targetTime}s` : "";
-        const rest = ex.restNote ? `, ${ex.restNote}` : "";
-        return `${ex.sets}x${dist}${time}${rest}`;
+        const allSame = ex.targets.every(
+          (t) => t.targetDistance === first.targetDistance && t.targetTime === first.targetTime
+        );
+        if (allSame) {
+          const dist = first.targetDistance ? ` ${first.targetDistance}m` : "";
+          const time = first.targetTime ? ` in ${first.targetTime}s` : "";
+          const rest = first.restNote ? `, ${first.restNote}` : "";
+          return `${ex.targets.length}x${dist}${time}${rest}`;
+        }
+        const list = ex.targets.map((t) => (t.targetDistance ? `${t.targetDistance}m` : "?")).join("-");
+        const rest = first.restNote ? `, ${first.restNote}` : "";
+        return `${ex.name}: ${list}${rest}`;
       }
-      const weight = ex.targetWeight ? ` @ ${ex.targetWeight}kg` : "";
-      const rest = ex.restNote ? `, ${ex.restNote}` : "";
-      return `${ex.name} ${ex.sets}x${ex.targetReps || "?"}${weight}${rest}`;
+      const allSame = ex.targets.every(
+        (t) => t.targetReps === first.targetReps && t.targetWeight === first.targetWeight
+      );
+      if (allSame) {
+        const weight = first.targetWeight ? ` @ ${first.targetWeight}kg` : "";
+        const rest = first.restNote ? `, ${first.restNote}` : "";
+        return `${ex.name} ${ex.targets.length}x${first.targetReps || "?"}${weight}${rest}`;
+      }
+      const list = ex.targets.map((t) => `${t.targetReps ?? "?"}x${t.targetWeight ?? "?"}kg`).join(", ");
+      return `${ex.name}: ${list}`;
     })
     .join("\n");
 }
@@ -83,6 +117,7 @@ function SessionsManager() {
   const [editingId, setEditingId] = useState(null);
   const [sessions, setSessions] = useState([]);
   const [exercisesBySession, setExercisesBySession] = useState({});
+  const [targetsByExercise, setTargetsByExercise] = useState({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -99,13 +134,22 @@ function SessionsManager() {
     try {
       const data = await fetchSessions();
       setSessions(data);
+
       const allExercises = await fetchSessionExercises(data.map((s) => s.id));
-      const grouped = {};
+      const groupedExercises = {};
       allExercises.forEach((ex) => {
-        if (!grouped[ex.session_id]) grouped[ex.session_id] = [];
-        grouped[ex.session_id].push(ex);
+        if (!groupedExercises[ex.session_id]) groupedExercises[ex.session_id] = [];
+        groupedExercises[ex.session_id].push(ex);
       });
-      setExercisesBySession(grouped);
+      setExercisesBySession(groupedExercises);
+
+      const allTargets = await fetchSessionExerciseTargets(allExercises.map((ex) => ex.id));
+      const groupedTargets = {};
+      allTargets.forEach((t) => {
+        if (!groupedTargets[t.session_exercise_id]) groupedTargets[t.session_exercise_id] = [];
+        groupedTargets[t.session_exercise_id].push(t);
+      });
+      setTargetsByExercise(groupedTargets);
     } catch (err) {
       setError("Kon sessies niet laden: " + err.message);
     } finally {
@@ -137,12 +181,20 @@ function SessionsManager() {
         tempId: ex.id,
         name: ex.name,
         kind: ex.kind,
-        sets: ex.sets,
-        targetReps: ex.target_reps ?? "",
-        targetDistance: ex.target_distance ?? "",
-        targetTime: ex.target_time ?? "",
-        targetWeight: ex.target_weight ?? "",
-        restNote: ex.rest_note || "",
+        pattern: "",
+        rounds: "1",
+        defaultRest: "",
+        defaultTime: "",
+        defaultIntensity: "",
+        targets: (targetsByExercise[ex.id] || []).map((t) => ({
+          tempId: t.id,
+          targetDistance: t.target_distance ?? "",
+          targetTime: t.target_time ?? "",
+          intensityPct: t.intensity_pct ?? "",
+          targetReps: t.target_reps ?? "",
+          targetWeight: t.target_weight ?? "",
+          restNote: t.rest_note || "",
+        })),
       }))
     );
     setError("");
@@ -158,16 +210,18 @@ function SessionsManager() {
 
   function buildExercisePayload() {
     return exercises
-      .filter((ex) => ex.name.trim())
+      .filter((ex) => ex.name.trim() && ex.targets.length > 0)
       .map((ex) => ({
         name: ex.name.trim(),
         kind: ex.kind,
-        sets: Number(ex.sets) || 1,
-        target_reps: ex.kind === "strength" && ex.targetReps ? Number(ex.targetReps) : null,
-        target_distance: ex.kind === "sprint" && ex.targetDistance ? Number(ex.targetDistance) : null,
-        target_time: ex.kind === "sprint" && ex.targetTime ? Number(ex.targetTime) : null,
-        target_weight: ex.kind === "strength" && ex.targetWeight ? Number(ex.targetWeight) : null,
-        rest_note: ex.restNote || null,
+        targets: ex.targets.map((t) => ({
+          target_distance: ex.kind === "sprint" && t.targetDistance !== "" ? Number(t.targetDistance) : null,
+          target_time: ex.kind === "sprint" && t.targetTime !== "" ? Number(t.targetTime) : null,
+          intensity_pct: ex.kind === "sprint" && t.intensityPct !== "" ? Number(t.intensityPct) : null,
+          target_reps: ex.kind === "strength" && t.targetReps !== "" ? Number(t.targetReps) : null,
+          target_weight: ex.kind === "strength" && t.targetWeight !== "" ? Number(t.targetWeight) : null,
+          rest_note: t.restNote || null,
+        })),
       }));
   }
 
@@ -300,7 +354,7 @@ function SessionsManager() {
         <div>
           <div className="mb-2 flex items-center justify-between">
             <label className="block text-sm text-subtext">Inhoud (optioneel)</label>
-            {exercises.some((ex) => ex.name.trim()) && (
+            {exercises.some((ex) => ex.name.trim() && ex.targets.length > 0) && (
               <button
                 type="button"
                 onClick={() => update("content", buildContentFromExercises(exercises))}
@@ -381,7 +435,7 @@ function SessionsManager() {
                   <ul className="mt-2 space-y-1">
                     {exercisesBySession[s.id].map((ex) => (
                       <li key={ex.id} className="text-xs text-subtext">
-                        • {exerciseSummary(ex)} ({EXERCISE_KIND_LABELS[ex.kind]})
+                        • {summarizeTargets(ex, targetsByExercise[ex.id])} ({EXERCISE_KIND_LABELS[ex.kind]})
                       </li>
                     ))}
                   </ul>

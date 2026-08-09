@@ -140,6 +140,45 @@ create index if not exists idx_exercise_logs_session_exercise on exercise_logs(s
 create index if not exists idx_exercise_logs_initials on exercise_logs(initials);
 
 -- ============================================================
+-- Migratie: per-herhaling/set doelwaarden (ladders/piramides)
+-- ============================================================
+-- Vervangt het idee van "1 gedeelde afstand/gewicht voor alle herhalingen" door een
+-- losse rij per herhaling/set, zodat bv. een sprintladder (50-60-70-90m) of een
+-- krachtpiramide (10x40, 8x50, 6x60, 4x70) met eigen doelwaarde per rij kan. "position"
+-- komt overeen met exercise_logs.set_number.
+create table if not exists session_exercise_targets (
+  id uuid primary key default gen_random_uuid(),
+  session_exercise_id uuid not null references session_exercises(id) on delete cascade,
+  position integer not null,
+  target_distance numeric,
+  target_time numeric,
+  intensity_pct numeric,
+  target_reps integer,
+  target_weight numeric,
+  rest_note text,
+  created_at timestamptz not null default now(),
+  unique (session_exercise_id, position)
+);
+
+alter table session_exercise_targets enable row level security;
+drop policy if exists "session_exercise_targets_all" on session_exercise_targets;
+create policy "session_exercise_targets_all" on session_exercise_targets for all using (true) with check (true);
+
+create index if not exists idx_session_exercise_targets_exercise on session_exercise_targets(session_exercise_id);
+
+-- Backfill: bestaande oefeningen (van vóór deze migratie) hebben nog geen rijen in
+-- session_exercise_targets - genereer voor hen 'sets' identieke rijen uit de oude
+-- vlakke target_* kolommen, zodat ze in de nieuwe weergave gewoon blijven werken.
+insert into session_exercise_targets
+  (session_exercise_id, position, target_distance, target_time, target_reps, target_weight, rest_note)
+select se.id, gs.pos, se.target_distance, se.target_time, se.target_reps, se.target_weight, se.rest_note
+from session_exercises se
+cross join lateral generate_series(1, se.sets) as gs(pos)
+where not exists (
+  select 1 from session_exercise_targets t where t.session_exercise_id = se.id
+);
+
+-- ============================================================
 -- Indexen
 -- ============================================================
 create index if not exists idx_rpe_initials on rpe_entries(initials);

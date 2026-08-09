@@ -19,6 +19,7 @@ import {
   createRpeEntry,
   updateRpeEntry,
   fetchSessionExercises,
+  fetchSessionExerciseTargets,
   fetchExerciseLogs,
   upsertExerciseLog,
   createSession,
@@ -50,6 +51,24 @@ function sessionTypeLabel(session) {
 
 function logKey(exerciseId, setNumber) {
   return `${exerciseId}_${setNumber}`;
+}
+
+// Leesbare label voor één te loggen rij (herhaling/set), met de doelwaarden van de
+// coach als referentie (afstand/richttijd/intensiteit bij sprint, reps/gewicht bij kracht).
+function targetLabel(ex, target) {
+  if (ex.kind === "sprint") {
+    const parts = [];
+    if (target.target_distance != null) parts.push(`${target.target_distance}m`);
+    if (target.target_time != null) parts.push(`doel ${target.target_time}s`);
+    if (target.intensity_pct != null) parts.push(`${target.intensity_pct}%`);
+    if (target.rest_note) parts.push(target.rest_note);
+    return `${target.position}. ${parts.join(", ")}`;
+  }
+  const parts = [];
+  if (target.target_reps != null) parts.push(`${target.target_reps} reps`);
+  if (target.target_weight != null) parts.push(`${target.target_weight}kg`);
+  if (target.rest_note) parts.push(target.rest_note);
+  return `Set ${target.position}: ${parts.join(", ")}`;
 }
 
 function AddOwnSession({ initials, onCreated }) {
@@ -186,6 +205,7 @@ function RpeFormContent() {
   const [sessions, setSessions] = useState([]);
   const [rpeEntries, setRpeEntries] = useState([]);
   const [exercises, setExercises] = useState([]);
+  const [targets, setTargets] = useState([]);
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -202,6 +222,7 @@ function RpeFormContent() {
       setSessions([]);
       setRpeEntries([]);
       setExercises([]);
+      setTargets([]);
       setLogs([]);
       return;
     }
@@ -224,8 +245,12 @@ function RpeFormContent() {
         if (cancelled) return;
         setExercises(exercisesData);
 
-        const logsData = await fetchExerciseLogs(exercisesData.map((e) => e.id), initials);
+        const [targetsData, logsData] = await Promise.all([
+          fetchSessionExerciseTargets(exercisesData.map((e) => e.id)),
+          fetchExerciseLogs(exercisesData.map((e) => e.id), initials),
+        ]);
         if (cancelled) return;
+        setTargets(targetsData);
         setLogs(logsData);
       } catch (err) {
         if (!cancelled) setLoadError("Kon sessies niet laden: " + err.message);
@@ -255,6 +280,15 @@ function RpeFormContent() {
     return map;
   }, [exercises]);
 
+  const targetsByExercise = useMemo(() => {
+    const map = new Map();
+    targets.forEach((t) => {
+      if (!map.has(t.session_exercise_id)) map.set(t.session_exercise_id, []);
+      map.get(t.session_exercise_id).push(t);
+    });
+    return map;
+  }, [targets]);
+
   const logsByKey = useMemo(() => {
     const map = new Map();
     logs.forEach((l) => map.set(logKey(l.session_exercise_id, l.set_number), l));
@@ -274,14 +308,15 @@ function RpeFormContent() {
     const sessionExercises = exercisesBySession.get(session.id) || [];
     const inputs = {};
     sessionExercises.forEach((ex) => {
-      for (let set = 1; set <= ex.sets; set++) {
-        const existing = logsByKey.get(logKey(ex.id, set));
-        inputs[logKey(ex.id, set)] = {
+      const exTargets = targetsByExercise.get(ex.id) || [];
+      exTargets.forEach((t) => {
+        const existing = logsByKey.get(logKey(ex.id, t.position));
+        inputs[logKey(ex.id, t.position)] = {
           value_time: existing?.value_time ?? "",
           value_weight: existing?.value_weight ?? "",
-          reps_completed: existing?.reps_completed ?? (ex.target_reps || ""),
+          reps_completed: existing?.reps_completed ?? (t.target_reps || ""),
         };
-      }
+      });
     });
     setLogInputs(inputs);
   }
@@ -309,23 +344,24 @@ function RpeFormContent() {
       const sessionExercises = exercisesBySession.get(session.id) || [];
       const logPromises = [];
       sessionExercises.forEach((ex) => {
-        for (let set = 1; set <= ex.sets; set++) {
-          const input = logInputs[logKey(ex.id, set)];
-          if (!input) continue;
+        const exTargets = targetsByExercise.get(ex.id) || [];
+        exTargets.forEach((t) => {
+          const input = logInputs[logKey(ex.id, t.position)];
+          if (!input) return;
           const hasValue = ex.kind === "sprint" ? input.value_time !== "" : input.value_weight !== "";
-          if (!hasValue) continue;
+          if (!hasValue) return;
           logPromises.push(
             upsertExerciseLog({
               session_exercise_id: ex.id,
               initials,
-              set_number: set,
+              set_number: t.position,
               value_time: ex.kind === "sprint" && input.value_time !== "" ? Number(input.value_time) : null,
               value_weight: ex.kind === "strength" && input.value_weight !== "" ? Number(input.value_weight) : null,
               reps_completed:
                 ex.kind === "strength" && input.reps_completed !== "" ? Number(input.reps_completed) : null,
             })
           );
-        }
+        });
       });
       await Promise.all(logPromises);
 
@@ -401,58 +437,54 @@ function RpeFormContent() {
 
                     {open && (
                       <div className="mt-2 space-y-4 rounded-lg bg-panel p-4">
-                        {sessionExercises.map((ex) => (
-                          <div key={ex.id} className="space-y-2">
-                            <p className="text-sm font-medium text-fg">
-                              {ex.name}
-                              {ex.kind === "sprint" && ex.target_distance ? ` - ${ex.target_distance}m` : ""}
-                              {ex.kind === "sprint" && ex.target_time ? `, doel ${ex.target_time}s` : ""}
-                              {ex.kind === "strength" && ex.target_reps ? ` - ${ex.sets}x${ex.target_reps}` : ""}
-                              {ex.kind === "strength" && ex.target_weight ? `, richt ${ex.target_weight}kg` : ""}
-                              {ex.rest_note ? ` (${ex.rest_note})` : ""}
-                            </p>
-                            <div className="space-y-2">
-                              {Array.from({ length: ex.sets }, (_, i) => i + 1).map((set) => {
-                                const input = logInputs[logKey(ex.id, set)] || {};
-                                return (
-                                  <div key={set} className="flex items-center gap-2">
-                                    <span className="w-20 shrink-0 text-xs text-subtext">
-                                      {ex.kind === "sprint" ? `Herh. ${set}` : `Set ${set}`}
-                                    </span>
-                                    {ex.kind === "sprint" ? (
-                                      <input
-                                        type="number"
-                                        step="0.01"
-                                        placeholder="tijd (s)"
-                                        value={input.value_time}
-                                        onChange={(e) => updateLogInput(ex.id, set, "value_time", e.target.value)}
-                                        className="w-28 rounded-lg border border-white/10 bg-bg px-2 py-1 text-sm text-fg outline-none focus:border-lime"
-                                      />
-                                    ) : (
-                                      <>
+                        {sessionExercises.map((ex) => {
+                          const exTargets = targetsByExercise.get(ex.id) || [];
+                          return (
+                            <div key={ex.id} className="space-y-2">
+                              <p className="text-sm font-medium text-fg">{ex.name}</p>
+                              <div className="space-y-2">
+                                {exTargets.map((t) => {
+                                  const input = logInputs[logKey(ex.id, t.position)] || {};
+                                  return (
+                                    <div key={t.id} className="flex items-center gap-2">
+                                      <span className="w-40 shrink-0 text-xs text-subtext">{targetLabel(ex, t)}</span>
+                                      {ex.kind === "sprint" ? (
                                         <input
                                           type="number"
-                                          step="0.5"
-                                          placeholder="kg"
-                                          value={input.value_weight}
-                                          onChange={(e) => updateLogInput(ex.id, set, "value_weight", e.target.value)}
+                                          step="0.01"
+                                          placeholder="tijd (s)"
+                                          value={input.value_time}
+                                          onChange={(e) => updateLogInput(ex.id, t.position, "value_time", e.target.value)}
                                           className="w-24 rounded-lg border border-white/10 bg-bg px-2 py-1 text-sm text-fg outline-none focus:border-lime"
                                         />
-                                        <input
-                                          type="number"
-                                          placeholder="reps"
-                                          value={input.reps_completed}
-                                          onChange={(e) => updateLogInput(ex.id, set, "reps_completed", e.target.value)}
-                                          className="w-20 rounded-lg border border-white/10 bg-bg px-2 py-1 text-sm text-fg outline-none focus:border-lime"
-                                        />
-                                      </>
-                                    )}
-                                  </div>
-                                );
-                              })}
+                                      ) : (
+                                        <>
+                                          <input
+                                            type="number"
+                                            step="0.5"
+                                            placeholder="kg"
+                                            value={input.value_weight}
+                                            onChange={(e) => updateLogInput(ex.id, t.position, "value_weight", e.target.value)}
+                                            className="w-20 rounded-lg border border-white/10 bg-bg px-2 py-1 text-sm text-fg outline-none focus:border-lime"
+                                          />
+                                          <input
+                                            type="number"
+                                            placeholder="reps"
+                                            value={input.reps_completed}
+                                            onChange={(e) =>
+                                              updateLogInput(ex.id, t.position, "reps_completed", e.target.value)
+                                            }
+                                            className="w-16 rounded-lg border border-white/10 bg-bg px-2 py-1 text-sm text-fg outline-none focus:border-lime"
+                                          />
+                                        </>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
 
                         <div>
                           <p className="mb-2 text-sm text-subtext">RPE</p>
