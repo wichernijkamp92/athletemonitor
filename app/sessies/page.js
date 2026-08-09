@@ -4,13 +4,22 @@ import { useEffect, useState } from "react";
 import PinGate from "@/components/PinGate";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import ButtonGroup from "@/components/ButtonGroup";
+import ExerciseEditor from "@/components/ExerciseEditor";
 import {
   COACH_PIN,
   SESSION_TYPE_LABELS,
   SESSION_PART_OF_DAY,
   TRAINING_FOCUS_LABELS,
+  EXERCISE_KIND_LABELS,
 } from "@/lib/constants";
-import { fetchSessions, createSession, updateSession, deleteSession } from "@/lib/api";
+import {
+  fetchSessions,
+  createSession,
+  updateSession,
+  deleteSession,
+  fetchSessionExercises,
+  replaceSessionExercises,
+} from "@/lib/api";
 import { todayStr, formatDateNL } from "@/lib/date";
 
 const EMPTY_FORM = {
@@ -37,10 +46,23 @@ function sessionSummary(s) {
   return `${parts.join(" - ")} (${s.duration} min)`;
 }
 
+function exerciseSummary(ex) {
+  if (ex.kind === "sprint") {
+    return `${ex.name}: ${ex.sets}x${ex.target_distance ? ` ${ex.target_distance}m` : ""}${
+      ex.rest_note ? `, ${ex.rest_note}` : ""
+    }`;
+  }
+  return `${ex.name}: ${ex.sets}x${ex.target_reps || "?"}${ex.target_weight ? ` @ ${ex.target_weight}kg` : ""}${
+    ex.rest_note ? `, ${ex.rest_note}` : ""
+  }`;
+}
+
 function SessionsManager() {
   const [form, setForm] = useState(EMPTY_FORM);
+  const [exercises, setExercises] = useState([]);
   const [editingId, setEditingId] = useState(null);
   const [sessions, setSessions] = useState([]);
+  const [exercisesBySession, setExercisesBySession] = useState({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -57,6 +79,13 @@ function SessionsManager() {
     try {
       const data = await fetchSessions();
       setSessions(data);
+      const allExercises = await fetchSessionExercises(data.map((s) => s.id));
+      const grouped = {};
+      allExercises.forEach((ex) => {
+        if (!grouped[ex.session_id]) grouped[ex.session_id] = [];
+        grouped[ex.session_id].push(ex);
+      });
+      setExercisesBySession(grouped);
     } catch (err) {
       setError("Kon sessies niet laden: " + err.message);
     } finally {
@@ -82,6 +111,19 @@ function SessionsManager() {
       trainingFocus: s.training_focus || "",
       content: s.content || "",
     });
+    const existing = exercisesBySession[s.id] || [];
+    setExercises(
+      existing.map((ex) => ({
+        tempId: ex.id,
+        name: ex.name,
+        kind: ex.kind,
+        sets: ex.sets,
+        targetReps: ex.target_reps ?? "",
+        targetDistance: ex.target_distance ?? "",
+        targetWeight: ex.target_weight ?? "",
+        restNote: ex.rest_note || "",
+      }))
+    );
     setError("");
     setSuccess("");
   }
@@ -89,7 +131,22 @@ function SessionsManager() {
   function cancelEdit() {
     setEditingId(null);
     setForm(EMPTY_FORM);
+    setExercises([]);
     setError("");
+  }
+
+  function buildExercisePayload() {
+    return exercises
+      .filter((ex) => ex.name.trim())
+      .map((ex) => ({
+        name: ex.name.trim(),
+        kind: ex.kind,
+        sets: Number(ex.sets) || 1,
+        target_reps: ex.kind === "strength" && ex.targetReps ? Number(ex.targetReps) : null,
+        target_distance: ex.kind === "sprint" && ex.targetDistance ? Number(ex.targetDistance) : null,
+        target_weight: ex.kind === "strength" && ex.targetWeight ? Number(ex.targetWeight) : null,
+        rest_note: ex.restNote || null,
+      }));
   }
 
   async function handleSubmit(e) {
@@ -113,15 +170,19 @@ function SessionsManager() {
 
     setSaving(true);
     try {
+      let sessionId = editingId;
       if (editingId) {
         await updateSession(editingId, payload);
         setSuccess("Sessie bijgewerkt.");
       } else {
-        await createSession(payload);
+        const created = await createSession(payload);
+        sessionId = created.id;
         setSuccess("Sessie aangemaakt.");
       }
+      await replaceSessionExercises(sessionId, buildExercisePayload());
       setEditingId(null);
       setForm({ ...EMPTY_FORM, date: form.date });
+      setExercises([]);
       await load();
     } catch (err) {
       setError("Opslaan mislukt: " + err.message);
@@ -213,6 +274,18 @@ function SessionsManager() {
           />
         </div>
 
+        <div>
+          <label className="mb-2 block text-sm text-subtext">
+            Oefeningen (optioneel - laat de atleet tijden of gewichten loggen)
+          </label>
+          <ExerciseEditor exercises={exercises} onChange={setExercises} />
+          {editingId && exercises.length > 0 && (
+            <p className="mt-2 text-xs text-subtext">
+              Let op: oefeningen aanpassen/verwijderen wist ook de al gelogde resultaten daarvan.
+            </p>
+          )}
+        </div>
+
         {error && <p className="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-300">{error}</p>}
         {success && <p className="rounded-lg bg-lime/10 px-3 py-2 text-sm text-lime">{success}</p>}
 
@@ -247,7 +320,16 @@ function SessionsManager() {
             {sessions.map((s) => (
               <div key={s.id} className="rounded-lg border border-white/10 px-3 py-2">
                 <div className="flex items-start justify-between gap-3">
-                  <p className="text-sm text-fg">{sessionSummary(s)}</p>
+                  <div>
+                    <p className="text-sm text-fg">
+                      {sessionSummary(s)}
+                      {s.created_by === "athlete" && (
+                        <span className="ml-2 rounded bg-lime/10 px-2 py-0.5 text-xs text-lime">
+                          Atleet: {s.owner_initials}
+                        </span>
+                      )}
+                    </p>
+                  </div>
                   <div className="flex shrink-0 gap-3">
                     <button type="button" onClick={() => startEdit(s)} className="text-sm text-lime underline">
                       bewerken
@@ -262,6 +344,15 @@ function SessionsManager() {
                   </div>
                 </div>
                 {s.content && <p className="mt-1 text-xs text-subtext">{s.content}</p>}
+                {(exercisesBySession[s.id] || []).length > 0 && (
+                  <ul className="mt-2 space-y-1">
+                    {exercisesBySession[s.id].map((ex) => (
+                      <li key={ex.id} className="text-xs text-subtext">
+                        • {exerciseSummary(ex)} ({EXERCISE_KIND_LABELS[ex.kind]})
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             ))}
           </div>
@@ -271,7 +362,7 @@ function SessionsManager() {
       <ConfirmDialog
         open={!!toDelete}
         title="Sessie verwijderen"
-        message="Weet je zeker dat je deze sessie wilt verwijderen? Gekoppelde RPE-scores worden ook verwijderd."
+        message="Weet je zeker dat je deze sessie wilt verwijderen? Gekoppelde RPE-scores en gelogde resultaten worden ook verwijderd."
         busy={deleting}
         onCancel={() => setToDelete(null)}
         onConfirm={handleDelete}

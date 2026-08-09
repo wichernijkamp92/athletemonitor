@@ -4,13 +4,41 @@ import { useEffect, useMemo, useState } from "react";
 import PinGate from "@/components/PinGate";
 import InitialsLock from "@/components/InitialsLock";
 import ScalePicker from "@/components/ScalePicker";
-import { ATHLETE_PIN, SESSION_TYPE_LABELS, TRAINING_FOCUS_LABELS, RPE_LABELS } from "@/lib/constants";
+import ButtonGroup from "@/components/ButtonGroup";
+import {
+  ATHLETE_PIN,
+  SESSION_TYPE_LABELS,
+  TRAINING_FOCUS_LABELS,
+  RPE_LABELS,
+  SESSION_PART_OF_DAY,
+} from "@/lib/constants";
 import { RPE_COLOR_RANGE } from "@/lib/colors";
-import { fetchSessionsInRange, fetchRpeEntriesByInitials, createRpeEntry } from "@/lib/api";
+import {
+  fetchSessionsInRange,
+  fetchRpeEntriesByInitials,
+  createRpeEntry,
+  updateRpeEntry,
+  fetchSessionExercises,
+  fetchExerciseLogs,
+  upsertExerciseLog,
+  createSession,
+} from "@/lib/api";
 import { todayStr, addDays, formatDateNL } from "@/lib/date";
 
 const OVERVIEW_DAYS_BACK = 20; // toont sessies van de laatste 21 dagen (incl. vandaag)
 const RPE_VALUES = Array.from({ length: 10 }, (_, i) => i + 1);
+const TYPE_OPTIONS = Object.entries(SESSION_TYPE_LABELS).map(([value, label]) => ({ value, label }));
+const PART_OF_DAY_OPTIONS = SESSION_PART_OF_DAY.map((v) => ({ value: v, label: v }));
+const TRAINING_FOCUS_OPTIONS = Object.entries(TRAINING_FOCUS_LABELS).map(([value, label]) => ({ value, label }));
+
+const OWN_SESSION_EMPTY = {
+  date: todayStr(),
+  label: "",
+  duration: "60",
+  type: "training",
+  trainingFocus: "",
+  content: "",
+};
 
 function sessionTypeLabel(session) {
   const base = SESSION_TYPE_LABELS[session.type] || session.type;
@@ -20,23 +48,161 @@ function sessionTypeLabel(session) {
   return base;
 }
 
+function logKey(exerciseId, setNumber) {
+  return `${exerciseId}_${setNumber}`;
+}
+
+function AddOwnSession({ initials, onCreated }) {
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState(OWN_SESSION_EMPTY);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  function update(field, value) {
+    setForm((f) => {
+      const next = { ...f, [field]: value };
+      if (field === "type" && value === "wedstrijd") next.trainingFocus = "";
+      return next;
+    });
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setError("");
+    if (!form.date || !form.duration) {
+      setError("Vul datum en duur in.");
+      return;
+    }
+    setSaving(true);
+    try {
+      await createSession({
+        date: form.date,
+        label: form.label,
+        duration: Number(form.duration),
+        type: form.type,
+        training_focus: form.trainingFocus,
+        content: form.content,
+        created_by: "athlete",
+        owner_initials: initials,
+      });
+      setForm(OWN_SESSION_EMPTY);
+      setOpen(false);
+      onCreated();
+    } catch (err) {
+      setError("Opslaan mislukt: " + err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="w-full rounded-lg border border-dashed border-white/20 py-2 text-sm text-subtext hover:border-lime/50 hover:text-lime"
+      >
+        + Eigen sessie toevoegen
+      </button>
+    );
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-3 rounded-lg bg-panel p-4">
+      <p className="text-sm font-medium text-fg">Eigen sessie loggen</p>
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label className="mb-1 block text-xs text-subtext">Datum</label>
+          <input
+            type="date"
+            value={form.date}
+            onChange={(e) => update("date", e.target.value)}
+            className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-lime"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-xs text-subtext">Duur (minuten)</label>
+          <input
+            type="number"
+            min={1}
+            value={form.duration}
+            onChange={(e) => update("duration", e.target.value)}
+            className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-lime"
+          />
+        </div>
+      </div>
+      <div>
+        <label className="mb-1 block text-xs text-subtext">Dagdeel (optioneel)</label>
+        <ButtonGroup options={PART_OF_DAY_OPTIONS} value={form.label} onChange={(v) => update("label", v)} columns={3} toggle />
+      </div>
+      <div>
+        <label className="mb-1 block text-xs text-subtext">Type</label>
+        <ButtonGroup options={TYPE_OPTIONS} value={form.type} onChange={(v) => update("type", v)} columns={2} />
+      </div>
+      {form.type === "training" && (
+        <div>
+          <label className="mb-1 block text-xs text-subtext">Trainingsfocus (optioneel)</label>
+          <ButtonGroup
+            options={TRAINING_FOCUS_OPTIONS}
+            value={form.trainingFocus}
+            onChange={(v) => update("trainingFocus", v)}
+            columns={3}
+            toggle
+          />
+        </div>
+      )}
+      <div>
+        <label className="mb-1 block text-xs text-subtext">Wat heb je gedaan? (optioneel)</label>
+        <textarea
+          rows={2}
+          value={form.content}
+          onChange={(e) => update("content", e.target.value)}
+          className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-lime"
+        />
+      </div>
+      {error && <p className="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-300">{error}</p>}
+      <div className="flex gap-3">
+        <button
+          type="submit"
+          disabled={saving}
+          className="flex-1 rounded-lg bg-lime py-2 text-sm font-semibold text-bg disabled:opacity-60"
+        >
+          {saving ? "Bezig..." : "Sessie toevoegen"}
+        </button>
+        <button
+          type="button"
+          onClick={() => setOpen(false)}
+          className="rounded-lg border border-white/10 px-4 py-2 text-sm text-fg"
+        >
+          Annuleren
+        </button>
+      </div>
+    </form>
+  );
+}
+
 function RpeFormContent() {
   const [initials, setInitials] = useState("");
   const [sessions, setSessions] = useState([]);
-  const [entries, setEntries] = useState([]);
+  const [rpeEntries, setRpeEntries] = useState([]);
+  const [exercises, setExercises] = useState([]);
+  const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
 
   const [openSessionId, setOpenSessionId] = useState(null);
   const [rpeValue, setRpeValue] = useState(null);
+  const [logInputs, setLogInputs] = useState({});
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
 
   useEffect(() => {
     if (!initials) {
       setSessions([]);
-      setEntries([]);
+      setRpeEntries([]);
+      setExercises([]);
+      setLogs([]);
       return;
     }
     let cancelled = false;
@@ -45,13 +211,22 @@ function RpeFormContent() {
       setLoading(true);
       setLoadError("");
       try {
-        const [sessionsData, entriesData] = await Promise.all([
+        const [sessionsData, rpeData] = await Promise.all([
           fetchSessionsInRange(addDays(todayStr(), -OVERVIEW_DAYS_BACK), todayStr()),
           fetchRpeEntriesByInitials(initials),
         ]);
         if (cancelled) return;
-        setSessions(sessionsData);
-        setEntries(entriesData);
+        const visible = sessionsData.filter((s) => s.created_by !== "athlete" || s.owner_initials === initials);
+        setSessions(visible);
+        setRpeEntries(rpeData);
+
+        const exercisesData = await fetchSessionExercises(visible.map((s) => s.id));
+        if (cancelled) return;
+        setExercises(exercisesData);
+
+        const logsData = await fetchExerciseLogs(exercisesData.map((e) => e.id), initials);
+        if (cancelled) return;
+        setLogs(logsData);
       } catch (err) {
         if (!cancelled) setLoadError("Kon sessies niet laden: " + err.message);
       } finally {
@@ -65,20 +240,55 @@ function RpeFormContent() {
     };
   }, [initials, refreshTick]);
 
-  const entryBySession = useMemo(() => {
+  const rpeBySession = useMemo(() => {
     const map = new Map();
-    entries.forEach((e) => map.set(e.session_id, e));
+    rpeEntries.forEach((e) => map.set(e.session_id, e));
     return map;
-  }, [entries]);
+  }, [rpeEntries]);
 
-  function toggleSession(session) {
+  const exercisesBySession = useMemo(() => {
+    const map = new Map();
+    exercises.forEach((ex) => {
+      if (!map.has(ex.session_id)) map.set(ex.session_id, []);
+      map.get(ex.session_id).push(ex);
+    });
+    return map;
+  }, [exercises]);
+
+  const logsByKey = useMemo(() => {
+    const map = new Map();
+    logs.forEach((l) => map.set(logKey(l.session_exercise_id, l.set_number), l));
+    return map;
+  }, [logs]);
+
+  function openSession(session) {
     if (openSessionId === session.id) {
       setOpenSessionId(null);
       return;
     }
     setOpenSessionId(session.id);
-    setRpeValue(null);
+    const entry = rpeBySession.get(session.id);
+    setRpeValue(entry ? entry.rpe : null);
     setSaveError("");
+
+    const sessionExercises = exercisesBySession.get(session.id) || [];
+    const inputs = {};
+    sessionExercises.forEach((ex) => {
+      for (let set = 1; set <= ex.sets; set++) {
+        const existing = logsByKey.get(logKey(ex.id, set));
+        inputs[logKey(ex.id, set)] = {
+          value_time: existing?.value_time ?? "",
+          value_weight: existing?.value_weight ?? "",
+          reps_completed: existing?.reps_completed ?? (ex.target_reps || ""),
+        };
+      }
+    });
+    setLogInputs(inputs);
+  }
+
+  function updateLogInput(exerciseId, set, field, value) {
+    const key = logKey(exerciseId, set);
+    setLogInputs((prev) => ({ ...prev, [key]: { ...prev[key], [field]: value } }));
   }
 
   async function handleSave(session) {
@@ -89,7 +299,36 @@ function RpeFormContent() {
     setSaving(true);
     setSaveError("");
     try {
-      await createRpeEntry({ initials, date: session.date, rpe: rpeValue, session_id: session.id });
+      const entry = rpeBySession.get(session.id);
+      if (entry) {
+        await updateRpeEntry(entry.id, rpeValue);
+      } else {
+        await createRpeEntry({ initials, date: session.date, rpe: rpeValue, session_id: session.id });
+      }
+
+      const sessionExercises = exercisesBySession.get(session.id) || [];
+      const logPromises = [];
+      sessionExercises.forEach((ex) => {
+        for (let set = 1; set <= ex.sets; set++) {
+          const input = logInputs[logKey(ex.id, set)];
+          if (!input) continue;
+          const hasValue = ex.kind === "sprint" ? input.value_time !== "" : input.value_weight !== "";
+          if (!hasValue) continue;
+          logPromises.push(
+            upsertExerciseLog({
+              session_exercise_id: ex.id,
+              initials,
+              set_number: set,
+              value_time: ex.kind === "sprint" && input.value_time !== "" ? Number(input.value_time) : null,
+              value_weight: ex.kind === "strength" && input.value_weight !== "" ? Number(input.value_weight) : null,
+              reps_completed:
+                ex.kind === "strength" && input.reps_completed !== "" ? Number(input.reps_completed) : null,
+            })
+          );
+        }
+      });
+      await Promise.all(logPromises);
+
       setOpenSessionId(null);
       setRefreshTick((t) => t + 1);
     } catch (err) {
@@ -103,7 +342,7 @@ function RpeFormContent() {
     <div className="space-y-6">
       <div>
         <h1 className="text-xl font-semibold text-fg">RPE invullen</h1>
-        <p className="text-sm text-subtext">Kies hieronder een sessie om de RPE in te vullen.</p>
+        <p className="text-sm text-subtext">Kies hieronder een sessie om de RPE (en eventuele resultaten) in te vullen.</p>
       </div>
 
       <div className="rounded-xl bg-panel p-4">
@@ -113,62 +352,120 @@ function RpeFormContent() {
 
       {!initials ? (
         <p className="text-sm text-subtext">Vul je initialen in om je sessies te zien.</p>
-      ) : loading ? (
-        <p className="text-sm text-subtext">Laden...</p>
-      ) : loadError ? (
-        <p className="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-300">{loadError}</p>
-      ) : sessions.length === 0 ? (
-        <p className="text-sm text-subtext">Geen sessies in de afgelopen {OVERVIEW_DAYS_BACK + 1} dagen.</p>
       ) : (
-        <div className="space-y-2">
-          {sessions.map((session) => {
-            const entry = entryBySession.get(session.id);
-            const done = !!entry;
-            const open = openSessionId === session.id;
-            return (
-              <div key={session.id}>
-                <button
-                  type="button"
-                  onClick={() => toggleSession(session)}
-                  className={`w-full rounded-lg border px-4 py-3 text-left transition-colors ${
-                    done ? "border-green-500/40 bg-green-500/10" : "border-red-500/40 bg-red-500/10"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-medium text-fg">
-                        {formatDateNL(session.date)}
-                        {session.label ? ` - ${session.label}` : ""}
-                      </p>
-                      <p className="text-xs text-subtext">
-                        {sessionTypeLabel(session)} ({session.duration} min)
-                      </p>
-                    </div>
-                    <span className={`shrink-0 text-xs font-semibold ${done ? "text-green-300" : "text-red-300"}`}>
-                      {done ? `Ingevuld (RPE ${entry.rpe})` : "Nog invullen"}
-                    </span>
-                  </div>
-                </button>
+        <>
+          <AddOwnSession initials={initials} onCreated={() => setRefreshTick((t) => t + 1)} />
 
-                {open && (
-                  <div className="mt-2 space-y-3 rounded-lg bg-panel p-4">
-                    {done ? (
-                      <p className="text-sm text-subtext">
-                        Je hebt voor deze sessie al RPE {entry.rpe} ingevuld.
-                      </p>
-                    ) : (
-                      <>
-                        <ScalePicker
-                          values={RPE_VALUES}
-                          labels={RPE_LABELS}
-                          min={1}
-                          max={10}
-                          colorFrom={RPE_COLOR_RANGE.from}
-                          colorTo={RPE_COLOR_RANGE.to}
-                          value={rpeValue}
-                          onChange={setRpeValue}
-                          direction="col"
-                        />
+          {loading ? (
+            <p className="text-sm text-subtext">Laden...</p>
+          ) : loadError ? (
+            <p className="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-300">{loadError}</p>
+          ) : sessions.length === 0 ? (
+            <p className="text-sm text-subtext">Geen sessies in de afgelopen {OVERVIEW_DAYS_BACK + 1} dagen.</p>
+          ) : (
+            <div className="space-y-2">
+              {sessions.map((session) => {
+                const entry = rpeBySession.get(session.id);
+                const done = !!entry;
+                const open = openSessionId === session.id;
+                const sessionExercises = exercisesBySession.get(session.id) || [];
+
+                return (
+                  <div key={session.id}>
+                    <button
+                      type="button"
+                      onClick={() => openSession(session)}
+                      className={`w-full rounded-lg border px-4 py-3 text-left transition-colors ${
+                        done ? "border-green-500/40 bg-green-500/10" : "border-red-500/40 bg-red-500/10"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <p className="text-sm font-medium text-fg">
+                            {formatDateNL(session.date)}
+                            {session.label ? ` - ${session.label}` : ""}
+                            {session.created_by === "athlete" && (
+                              <span className="ml-2 rounded bg-lime/10 px-2 py-0.5 text-xs text-lime">eigen log</span>
+                            )}
+                          </p>
+                          <p className="text-xs text-subtext">
+                            {sessionTypeLabel(session)} ({session.duration} min)
+                            {sessionExercises.length > 0 ? ` - ${sessionExercises.length} oefening(en)` : ""}
+                          </p>
+                        </div>
+                        <span className={`shrink-0 text-xs font-semibold ${done ? "text-green-300" : "text-red-300"}`}>
+                          {done ? `Ingevuld (RPE ${entry.rpe})` : "Nog invullen"}
+                        </span>
+                      </div>
+                    </button>
+
+                    {open && (
+                      <div className="mt-2 space-y-4 rounded-lg bg-panel p-4">
+                        {sessionExercises.map((ex) => (
+                          <div key={ex.id} className="space-y-2">
+                            <p className="text-sm font-medium text-fg">
+                              {ex.name}
+                              {ex.rest_note ? ` (${ex.rest_note})` : ""}
+                            </p>
+                            <div className="space-y-2">
+                              {Array.from({ length: ex.sets }, (_, i) => i + 1).map((set) => {
+                                const input = logInputs[logKey(ex.id, set)] || {};
+                                return (
+                                  <div key={set} className="flex items-center gap-2">
+                                    <span className="w-24 shrink-0 text-xs text-subtext">
+                                      {ex.kind === "sprint" ? `Herh. ${set}` : `Set ${set}`}
+                                      {ex.kind === "sprint" && ex.target_distance ? ` (${ex.target_distance}m)` : ""}
+                                    </span>
+                                    {ex.kind === "sprint" ? (
+                                      <input
+                                        type="number"
+                                        step="0.01"
+                                        placeholder="tijd (s)"
+                                        value={input.value_time}
+                                        onChange={(e) => updateLogInput(ex.id, set, "value_time", e.target.value)}
+                                        className="w-28 rounded-lg border border-white/10 bg-bg px-2 py-1 text-sm text-fg outline-none focus:border-lime"
+                                      />
+                                    ) : (
+                                      <>
+                                        <input
+                                          type="number"
+                                          step="0.5"
+                                          placeholder="kg"
+                                          value={input.value_weight}
+                                          onChange={(e) => updateLogInput(ex.id, set, "value_weight", e.target.value)}
+                                          className="w-24 rounded-lg border border-white/10 bg-bg px-2 py-1 text-sm text-fg outline-none focus:border-lime"
+                                        />
+                                        <input
+                                          type="number"
+                                          placeholder="reps"
+                                          value={input.reps_completed}
+                                          onChange={(e) => updateLogInput(ex.id, set, "reps_completed", e.target.value)}
+                                          className="w-20 rounded-lg border border-white/10 bg-bg px-2 py-1 text-sm text-fg outline-none focus:border-lime"
+                                        />
+                                      </>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
+
+                        <div>
+                          <p className="mb-2 text-sm text-subtext">RPE</p>
+                          <ScalePicker
+                            values={RPE_VALUES}
+                            labels={RPE_LABELS}
+                            min={1}
+                            max={10}
+                            colorFrom={RPE_COLOR_RANGE.from}
+                            colorTo={RPE_COLOR_RANGE.to}
+                            value={rpeValue}
+                            onChange={setRpeValue}
+                            direction="col"
+                          />
+                        </div>
+
                         {saveError && (
                           <p className="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-300">{saveError}</p>
                         )}
@@ -178,16 +475,16 @@ function RpeFormContent() {
                           disabled={saving}
                           className="w-full rounded-lg bg-lime py-2 font-semibold text-bg disabled:opacity-60"
                         >
-                          {saving ? "Bezig..." : "Opslaan"}
+                          {saving ? "Bezig..." : done ? "Wijzigingen opslaan" : "Opslaan"}
                         </button>
-                      </>
+                      </div>
                     )}
                   </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
     </div>
   );

@@ -64,10 +64,11 @@ create table if not exists records (
 -- ============================================================
 -- Alleen relevant bij sessions.type = 'training'. Idempotent: kan veilig opnieuw
 -- gedraaid worden, ook op een database waar sessions al bestaat en data bevat.
+-- "krachttraining" is later toegevoegd aan de toegestane waarden.
 alter table sessions add column if not exists training_focus text;
 alter table sessions drop constraint if exists sessions_training_focus_check;
 alter table sessions add constraint sessions_training_focus_check
-  check (training_focus is null or training_focus in ('acceleratie', 'speed', 'speed_endurance', 'ext_tempos', 'aeroob'));
+  check (training_focus is null or training_focus in ('acceleratie', 'speed', 'speed_endurance', 'ext_tempos', 'aeroob', 'krachttraining'));
 
 -- ============================================================
 -- Migratie: boxhoogte bij Drop Jump (toegevoegd na de eerste versie van dit schema)
@@ -75,6 +76,63 @@ alter table sessions add constraint sessions_training_focus_check
 -- Alleen relevant bij records.type = 'dj' - de hoogte van de box waarvandaan wordt
 -- afgesprongen, naast het bestaande "height"-veld (de bereikte spronghoogte). Idempotent.
 alter table records add column if not exists box_height numeric;
+
+-- ============================================================
+-- Migratie: atleet-aangemaakte sessies + gestructureerde oefeningen
+-- ============================================================
+-- created_by/owner_initials: een atleet mag nu ook zelf een sessie loggen. Coach-sessies
+-- (created_by='coach') blijven zichtbaar voor alle atleten; atleet-sessies alleen voor
+-- de eigenaar (owner_initials) - de coach ziet wel alles terug in het Sessies-overzicht.
+alter table sessions add column if not exists created_by text not null default 'coach';
+alter table sessions drop constraint if exists sessions_created_by_check;
+alter table sessions add constraint sessions_created_by_check check (created_by in ('coach', 'athlete'));
+alter table sessions add column if not exists owner_initials text;
+
+-- session_exercises: optionele, door de coach gedefinieerde oefeningen binnen een sessie
+-- (naast het bestaande vrije "content"-veld). "sets" is het aantal te loggen regels:
+-- bij sprint is dat het aantal herhalingen (elk met een eigen tijd), bij kracht het
+-- aantal sets (elk met een eigen gewicht + gehaalde reps).
+create table if not exists session_exercises (
+  id uuid primary key default gen_random_uuid(),
+  session_id uuid not null references sessions(id) on delete cascade,
+  position integer not null default 0,
+  name text not null,
+  kind text not null check (kind in ('sprint', 'strength')),
+  sets integer not null check (sets > 0),
+  target_reps integer,
+  target_distance numeric,
+  target_weight numeric,
+  rest_note text,
+  created_at timestamptz not null default now()
+);
+
+-- exercise_logs: wat de atleet daadwerkelijk heeft gelogd per set/herhaling.
+-- Eén rij per (oefening, atleet, setnummer) - upsert bij het opslaan zodat een atleet
+-- een eerder gelogde waarde ook kan corrigeren.
+create table if not exists exercise_logs (
+  id uuid primary key default gen_random_uuid(),
+  session_exercise_id uuid not null references session_exercises(id) on delete cascade,
+  initials text not null,
+  set_number integer not null,
+  value_time numeric,
+  value_weight numeric,
+  reps_completed integer,
+  created_at timestamptz not null default now(),
+  unique (session_exercise_id, initials, set_number)
+);
+
+alter table session_exercises enable row level security;
+alter table exercise_logs enable row level security;
+
+drop policy if exists "session_exercises_all" on session_exercises;
+create policy "session_exercises_all" on session_exercises for all using (true) with check (true);
+
+drop policy if exists "exercise_logs_all" on exercise_logs;
+create policy "exercise_logs_all" on exercise_logs for all using (true) with check (true);
+
+create index if not exists idx_session_exercises_session on session_exercises(session_id);
+create index if not exists idx_exercise_logs_session_exercise on exercise_logs(session_exercise_id);
+create index if not exists idx_exercise_logs_initials on exercise_logs(initials);
 
 -- ============================================================
 -- Indexen
