@@ -15,7 +15,7 @@ import {
   JUMP_TYPES,
   PR_CATEGORY_LABELS,
 } from "@/lib/constants";
-import { fetchRecords, createRecord, deleteRecord } from "@/lib/api";
+import { fetchRecords, createRecord, updateRecord, deleteRecord } from "@/lib/api";
 import { todayStr, formatDateNL } from "@/lib/date";
 import {
   recordSpeedMs,
@@ -85,6 +85,7 @@ function PbCard({ label, value, sub }) {
 function RecordFormContent() {
   const [initials, setInitials] = useState("");
   const [form, setForm] = useState(EMPTY_FORM);
+  const [editingId, setEditingId] = useState(null);
   const [records, setRecords] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -138,6 +139,30 @@ function RecordFormContent() {
     });
   }
 
+  function startEdit(r) {
+    setEditingId(r.id);
+    setForm({
+      category: r.type === "wedstrijd" ? "wedstrijd" : "test",
+      type: r.type,
+      date: r.date,
+      season: r.season || "outdoor",
+      event: r.event || WEDSTRIJD_EVENTS[r.season || "outdoor"][0],
+      distance: r.distance ?? "",
+      startType: r.start_type || "staand",
+      height: r.height ?? "",
+      boxHeight: r.box_height ?? "",
+      duration: r.duration ?? "",
+    });
+    setError("");
+    setSuccess("");
+  }
+
+  function cancelEdit() {
+    setEditingId(null);
+    setForm(EMPTY_FORM);
+    setError("");
+  }
+
   function buildPayload() {
     const base = { initials, date: form.date, type: form.type };
     if (form.type === "wedstrijd") {
@@ -181,9 +206,16 @@ function RecordFormContent() {
     setSaving(true);
     try {
       const payload = buildPayload();
-      await createRecord(payload);
-      setSuccess("Record opgeslagen.");
-      setForm((f) => ({ ...EMPTY_FORM, category: f.category, type: f.type, date: f.date }));
+      if (editingId) {
+        await updateRecord(editingId, payload);
+        setSuccess("Record bijgewerkt.");
+        setEditingId(null);
+        setForm(EMPTY_FORM);
+      } else {
+        await createRecord(payload);
+        setSuccess("Record opgeslagen.");
+        setForm((f) => ({ ...EMPTY_FORM, category: f.category, type: f.type, date: f.date }));
+      }
       await loadRecords();
     } catch (err) {
       setError("Opslaan mislukt: " + err.message);
@@ -197,6 +229,7 @@ function RecordFormContent() {
     setDeleting(true);
     try {
       await deleteRecord(toDelete.id);
+      if (editingId === toDelete.id) cancelEdit();
       setToDelete(null);
       await loadRecords();
     } catch (err) {
@@ -219,6 +252,10 @@ function RecordFormContent() {
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-4 rounded-xl bg-panel p-4">
+        {editingId && (
+          <p className="rounded-lg bg-lime/10 px-3 py-2 text-sm text-lime">Je bewerkt een bestaand record.</p>
+        )}
+
         <div>
           <ButtonGroup options={CATEGORY_OPTIONS} value={form.category} onChange={(v) => update("category", v)} columns={2} />
         </div>
@@ -376,13 +413,24 @@ function RecordFormContent() {
         {error && <p className="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-300">{error}</p>}
         {success && <p className="rounded-lg bg-lime/10 px-3 py-2 text-sm text-lime">{success}</p>}
 
-        <button
-          type="submit"
-          disabled={saving}
-          className="w-full rounded-lg bg-lime py-2 font-semibold text-bg disabled:opacity-60"
-        >
-          {saving ? "Bezig..." : "Opslaan"}
-        </button>
+        <div className="flex gap-3">
+          <button
+            type="submit"
+            disabled={saving}
+            className="flex-1 rounded-lg bg-lime py-2 font-semibold text-bg disabled:opacity-60"
+          >
+            {saving ? "Bezig..." : editingId ? "Wijzigingen opslaan" : "Opslaan"}
+          </button>
+          {editingId && (
+            <button
+              type="button"
+              onClick={cancelEdit}
+              className="rounded-lg border border-white/10 px-4 py-2 text-sm text-fg"
+            >
+              Annuleren
+            </button>
+          )}
+        </div>
       </form>
 
       {initials && (
@@ -456,13 +504,18 @@ function RecordFormContent() {
                     {formatDateNL(r.date)} - {recordResult(r)}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setToDelete(r)}
-                  className="text-sm text-red-300 underline"
-                >
-                  verwijderen
-                </button>
+                <div className="flex shrink-0 gap-3">
+                  <button type="button" onClick={() => startEdit(r)} className="text-sm text-lime underline">
+                    bewerken
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setToDelete(r)}
+                    className="text-sm text-red-300 underline"
+                  >
+                    verwijderen
+                  </button>
+                </div>
               </div>
             ))}
           </div>

@@ -6,7 +6,7 @@ import InitialsLock from "@/components/InitialsLock";
 import ScalePicker from "@/components/ScalePicker";
 import { ATHLETE_PIN, WELLNESS_LABELS } from "@/lib/constants";
 import { WELLNESS_COLOR_RANGE } from "@/lib/colors";
-import { fetchWellnessEntriesByInitials, createWellnessEntry } from "@/lib/api";
+import { fetchWellnessEntriesByInitials, createWellnessEntry, updateWellnessEntry } from "@/lib/api";
 import { todayStr, addDays, formatDateNL } from "@/lib/date";
 
 const DAYS_BACK = 13; // toont de laatste 14 dagen (incl. vandaag)
@@ -89,9 +89,10 @@ function WellnessFormContent() {
       return;
     }
     setOpenDate(date);
-    setSoreness(null);
-    setStress(null);
-    setFatigue(null);
+    const entry = entryByDate.get(date);
+    setSoreness(entry ? entry.soreness : null);
+    setStress(entry ? entry.stress : null);
+    setFatigue(entry ? entry.fatigue : null);
     setSaveError("");
   }
 
@@ -103,7 +104,12 @@ function WellnessFormContent() {
     setSaving(true);
     setSaveError("");
     try {
-      await createWellnessEntry({ initials, date, soreness, stress, fatigue });
+      const entry = entryByDate.get(date);
+      if (entry) {
+        await updateWellnessEntry(entry.id, { soreness, stress, fatigue });
+      } else {
+        await createWellnessEntry({ initials, date, soreness, stress, fatigue });
+      }
       setOpenDate(null);
       setRefreshTick((t) => t + 1);
     } catch (err) {
@@ -156,28 +162,20 @@ function WellnessFormContent() {
 
                 {open && (
                   <div className="mt-2 space-y-4 rounded-lg bg-panel p-4">
-                    {done ? (
-                      <p className="text-sm text-subtext">
-                        Al ingevuld - spierpijn {entry.soreness}, stress {entry.stress}, vermoeidheid {entry.fatigue}.
-                      </p>
-                    ) : (
-                      <>
-                        <ScoreField label="Spierpijn" value={soreness} onChange={setSoreness} />
-                        <ScoreField label="Stress" value={stress} onChange={setStress} />
-                        <ScoreField label="Vermoeidheid" value={fatigue} onChange={setFatigue} />
-                        {saveError && (
-                          <p className="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-300">{saveError}</p>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => handleSave(date)}
-                          disabled={saving}
-                          className="w-full rounded-lg bg-lime py-2 font-semibold text-bg disabled:opacity-60"
-                        >
-                          {saving ? "Bezig..." : "Opslaan"}
-                        </button>
-                      </>
+                    <ScoreField label="Spierpijn" value={soreness} onChange={setSoreness} />
+                    <ScoreField label="Stress" value={stress} onChange={setStress} />
+                    <ScoreField label="Vermoeidheid" value={fatigue} onChange={setFatigue} />
+                    {saveError && (
+                      <p className="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-300">{saveError}</p>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => handleSave(date)}
+                      disabled={saving}
+                      className="w-full rounded-lg bg-lime py-2 font-semibold text-bg disabled:opacity-60"
+                    >
+                      {saving ? "Bezig..." : done ? "Wijzigingen opslaan" : "Opslaan"}
+                    </button>
                   </div>
                 )}
               </div>
