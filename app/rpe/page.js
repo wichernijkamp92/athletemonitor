@@ -405,6 +405,10 @@ function RpeFormContent() {
                           <div key={ex.id} className="space-y-2">
                             <p className="text-sm font-medium text-fg">
                               {ex.name}
+                              {ex.kind === "sprint" && ex.target_distance ? ` - ${ex.target_distance}m` : ""}
+                              {ex.kind === "sprint" && ex.target_time ? `, doel ${ex.target_time}s` : ""}
+                              {ex.kind === "strength" && ex.target_reps ? ` - ${ex.sets}x${ex.target_reps}` : ""}
+                              {ex.kind === "strength" && ex.target_weight ? `, richt ${ex.target_weight}kg` : ""}
                               {ex.rest_note ? ` (${ex.rest_note})` : ""}
                             </p>
                             <div className="space-y-2">
@@ -412,9 +416,8 @@ function RpeFormContent() {
                                 const input = logInputs[logKey(ex.id, set)] || {};
                                 return (
                                   <div key={set} className="flex items-center gap-2">
-                                    <span className="w-24 shrink-0 text-xs text-subtext">
+                                    <span className="w-20 shrink-0 text-xs text-subtext">
                                       {ex.kind === "sprint" ? `Herh. ${set}` : `Set ${set}`}
-                                      {ex.kind === "sprint" && ex.target_distance ? ` (${ex.target_distance}m)` : ""}
                                     </span>
                                     {ex.kind === "sprint" ? (
                                       <input

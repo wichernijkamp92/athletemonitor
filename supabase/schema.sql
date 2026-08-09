@@ -101,10 +101,15 @@ create table if not exists session_exercises (
   sets integer not null check (sets > 0),
   target_reps integer,
   target_distance numeric,
+  target_time numeric,
   target_weight numeric,
   rest_note text,
   created_at timestamptz not null default now()
 );
+
+-- Migratie: richttijd bij sprint-oefeningen (toegevoegd na de eerste versie van deze
+-- tabel) - optionele streeftijd, symmetrisch met target_weight bij kracht. Idempotent.
+alter table session_exercises add column if not exists target_time numeric;
 
 -- exercise_logs: wat de atleet daadwerkelijk heeft gelogd per set/herhaling.
 -- Eén rij per (oefening, atleet, setnummer) - upsert bij het opslaan zodat een atleet

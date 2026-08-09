@@ -49,12 +49,32 @@ function sessionSummary(s) {
 function exerciseSummary(ex) {
   if (ex.kind === "sprint") {
     return `${ex.name}: ${ex.sets}x${ex.target_distance ? ` ${ex.target_distance}m` : ""}${
-      ex.rest_note ? `, ${ex.rest_note}` : ""
-    }`;
+      ex.target_time ? ` in ${ex.target_time}s` : ""
+    }${ex.rest_note ? `, ${ex.rest_note}` : ""}`;
   }
   return `${ex.name}: ${ex.sets}x${ex.target_reps || "?"}${ex.target_weight ? ` @ ${ex.target_weight}kg` : ""}${
     ex.rest_note ? `, ${ex.rest_note}` : ""
   }`;
+}
+
+// Bouwt een leesbare tekstsamenvatting van de oefeningen, zodat die met één klik in het
+// vrije "Inhoud"-veld gezet kan worden - handig zodat atleten in één oogopslag het hele
+// schema zien, ook zonder de gestructureerde oefeningen-blokken open te vouwen.
+function buildContentFromExercises(exercises) {
+  return exercises
+    .filter((ex) => ex.name.trim())
+    .map((ex) => {
+      if (ex.kind === "sprint") {
+        const dist = ex.targetDistance ? ` ${ex.targetDistance}m` : "";
+        const time = ex.targetTime ? ` in ${ex.targetTime}s` : "";
+        const rest = ex.restNote ? `, ${ex.restNote}` : "";
+        return `${ex.sets}x${dist}${time}${rest}`;
+      }
+      const weight = ex.targetWeight ? ` @ ${ex.targetWeight}kg` : "";
+      const rest = ex.restNote ? `, ${ex.restNote}` : "";
+      return `${ex.name} ${ex.sets}x${ex.targetReps || "?"}${weight}${rest}`;
+    })
+    .join("\n");
 }
 
 function SessionsManager() {
@@ -120,6 +140,7 @@ function SessionsManager() {
         sets: ex.sets,
         targetReps: ex.target_reps ?? "",
         targetDistance: ex.target_distance ?? "",
+        targetTime: ex.target_time ?? "",
         targetWeight: ex.target_weight ?? "",
         restNote: ex.rest_note || "",
       }))
@@ -144,6 +165,7 @@ function SessionsManager() {
         sets: Number(ex.sets) || 1,
         target_reps: ex.kind === "strength" && ex.targetReps ? Number(ex.targetReps) : null,
         target_distance: ex.kind === "sprint" && ex.targetDistance ? Number(ex.targetDistance) : null,
+        target_time: ex.kind === "sprint" && ex.targetTime ? Number(ex.targetTime) : null,
         target_weight: ex.kind === "strength" && ex.targetWeight ? Number(ex.targetWeight) : null,
         rest_note: ex.restNote || null,
       }));
@@ -264,17 +286,6 @@ function SessionsManager() {
         )}
 
         <div>
-          <label className="mb-2 block text-sm text-subtext">Inhoud (optioneel)</label>
-          <textarea
-            rows={3}
-            value={form.content}
-            onChange={(e) => update("content", e.target.value)}
-            className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
-            placeholder="Trainingsinhoud..."
-          />
-        </div>
-
-        <div>
           <label className="mb-2 block text-sm text-subtext">
             Oefeningen (optioneel - laat de atleet tijden of gewichten loggen)
           </label>
@@ -284,6 +295,28 @@ function SessionsManager() {
               Let op: oefeningen aanpassen/verwijderen wist ook de al gelogde resultaten daarvan.
             </p>
           )}
+        </div>
+
+        <div>
+          <div className="mb-2 flex items-center justify-between">
+            <label className="block text-sm text-subtext">Inhoud (optioneel)</label>
+            {exercises.some((ex) => ex.name.trim()) && (
+              <button
+                type="button"
+                onClick={() => update("content", buildContentFromExercises(exercises))}
+                className="text-xs text-lime underline"
+              >
+                Vul aan uit oefeningen
+              </button>
+            )}
+          </div>
+          <textarea
+            rows={4}
+            value={form.content}
+            onChange={(e) => update("content", e.target.value)}
+            className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
+            placeholder="Trainingsinhoud - het volledige schema in één keer, zodat atleten in één oogopslag zien wat ze moeten doen."
+          />
         </div>
 
         {error && <p className="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-300">{error}</p>}

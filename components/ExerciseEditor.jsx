@@ -14,14 +14,28 @@ export function newExercise() {
     sets: 3,
     targetReps: "",
     targetDistance: "",
+    targetTime: "",
     targetWeight: "",
     restNote: "",
   };
 }
 
+function Field({ label, children }) {
+  return (
+    <div>
+      <label className="mb-1 block text-xs text-subtext">{label}</label>
+      {children}
+    </div>
+  );
+}
+
+const inputClass =
+  "w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-lime";
+
 // Bouwer voor de optionele, gestructureerde oefeningen binnen een sessie (naast het
-// vrije "Inhoud"-veld). Bij "sprint" logt de atleet straks een tijd per herhaling, bij
-// "kracht" een gewicht (+ gehaalde reps) per set.
+// vrije "Inhoud"-veld). Dit is alleen de PLANNING (afstand/gewicht, aantal, rust) - de
+// atleet vult de daadwerkelijk gelopen tijden en getilde gewichten pas later zelf in,
+// bij het invullen van de sessie op de RPE-pagina.
 export default function ExerciseEditor({ exercises, onChange }) {
   function update(tempId, field, value) {
     onChange(exercises.map((ex) => (ex.tempId === tempId ? { ...ex, [field]: value } : ex)));
@@ -37,6 +51,13 @@ export default function ExerciseEditor({ exercises, onChange }) {
 
   return (
     <div className="space-y-3">
+      {exercises.length > 0 && (
+        <p className="text-xs text-subtext">
+          Dit is alleen de planning. De atleet vult de echt gelopen tijden / getilde gewichten zelf in bij het
+          invullen van de sessie.
+        </p>
+      )}
+
       {exercises.map((ex) => (
         <div key={ex.tempId} className="space-y-3 rounded-lg border border-white/10 p-3">
           <div className="flex items-center justify-between gap-3">
@@ -45,7 +66,7 @@ export default function ExerciseEditor({ exercises, onChange }) {
               value={ex.name}
               onChange={(e) => update(ex.tempId, "name", e.target.value)}
               placeholder="bv. 150m of Squat"
-              className="flex-1 rounded-lg border border-white/10 bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-lime"
+              className={`flex-1 ${inputClass}`}
             />
             <button type="button" onClick={() => remove(ex.tempId)} className="text-sm text-red-300 underline">
               verwijderen
@@ -55,73 +76,86 @@ export default function ExerciseEditor({ exercises, onChange }) {
           <ButtonGroup options={KIND_OPTIONS} value={ex.kind} onChange={(v) => update(ex.tempId, "kind", v)} columns={2} />
 
           {ex.kind === "sprint" ? (
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-xs text-subtext">Aantal herhalingen</label>
+            <>
+              <Field label="Aantal herhalingen">
                 <input
                   type="number"
                   min={1}
                   value={ex.sets}
                   onChange={(e) => update(ex.tempId, "sets", e.target.value)}
-                  className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-lime"
+                  className={inputClass}
                 />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs text-subtext">Afstand (m, optioneel)</label>
+              </Field>
+              <Field label="Afstand (m)">
                 <input
                   type="number"
                   step="0.1"
+                  placeholder="bv. 150"
                   value={ex.targetDistance}
                   onChange={(e) => update(ex.tempId, "targetDistance", e.target.value)}
-                  className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-lime"
+                  className={inputClass}
                 />
-              </div>
-            </div>
+              </Field>
+              <Field label="Richttijd per herhaling (s, optioneel)">
+                <input
+                  type="number"
+                  step="0.01"
+                  placeholder="bv. 21.5"
+                  value={ex.targetTime}
+                  onChange={(e) => update(ex.tempId, "targetTime", e.target.value)}
+                  className={inputClass}
+                />
+              </Field>
+              <Field label="Rust (optioneel, vrije tekst)">
+                <input
+                  type="text"
+                  value={ex.restNote}
+                  onChange={(e) => update(ex.tempId, "restNote", e.target.value)}
+                  placeholder="bv. r=4min, R=8min"
+                  className={inputClass}
+                />
+              </Field>
+            </>
           ) : (
-            <div className="grid grid-cols-3 gap-3">
-              <div>
-                <label className="mb-1 block text-xs text-subtext">Aantal sets</label>
+            <>
+              <Field label="Aantal sets">
                 <input
                   type="number"
                   min={1}
                   value={ex.sets}
                   onChange={(e) => update(ex.tempId, "sets", e.target.value)}
-                  className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-lime"
+                  className={inputClass}
                 />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs text-subtext">Reps per set</label>
+              </Field>
+              <Field label="Reps per set">
                 <input
                   type="number"
                   min={1}
                   value={ex.targetReps}
                   onChange={(e) => update(ex.tempId, "targetReps", e.target.value)}
-                  className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-lime"
+                  className={inputClass}
                 />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs text-subtext">Richtgewicht (kg, optioneel)</label>
+              </Field>
+              <Field label="Richtgewicht (kg, optioneel)">
                 <input
                   type="number"
                   step="0.5"
                   value={ex.targetWeight}
                   onChange={(e) => update(ex.tempId, "targetWeight", e.target.value)}
-                  className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-lime"
+                  className={inputClass}
                 />
-              </div>
-            </div>
+              </Field>
+              <Field label="Rust (optioneel, vrije tekst)">
+                <input
+                  type="text"
+                  value={ex.restNote}
+                  onChange={(e) => update(ex.tempId, "restNote", e.target.value)}
+                  placeholder="bv. r=90s"
+                  className={inputClass}
+                />
+              </Field>
+            </>
           )}
-
-          <div>
-            <label className="mb-1 block text-xs text-subtext">Rustschema (optioneel, vrije tekst)</label>
-            <input
-              type="text"
-              value={ex.restNote}
-              onChange={(e) => update(ex.tempId, "restNote", e.target.value)}
-              placeholder="bv. r=4min, R=8min"
-              className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-lime"
-            />
-          </div>
         </div>
       ))}
 
