@@ -3,24 +3,18 @@
 import { useState } from "react";
 import PinGate from "@/components/PinGate";
 import InitialsLock from "@/components/InitialsLock";
+import ButtonGroup from "@/components/ButtonGroup";
 import { ATHLETE_PIN } from "@/lib/constants";
 import { createWellnessEntry } from "@/lib/api";
 import { todayStr } from "@/lib/date";
 
-function Slider({ label, value, onChange }) {
+const SCALE_1_5 = [1, 2, 3, 4, 5].map((n) => ({ value: n, label: String(n) }));
+
+function ScorePicker({ label, value, onChange }) {
   return (
     <div>
-      <label className="mb-2 block text-sm text-subtext">
-        {label} (1-5): <span className="font-semibold text-fg">{value}</span>
-      </label>
-      <input
-        type="range"
-        min={1}
-        max={5}
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-        className="w-full accent-lime"
-      />
+      <label className="mb-2 block text-sm text-subtext">{label} (1-5)</label>
+      <ButtonGroup options={SCALE_1_5} value={value} onChange={onChange} columns={5} />
     </div>
   );
 }
@@ -79,9 +73,9 @@ function WellnessFormContent() {
           />
         </div>
 
-        <Slider label="Spierpijn" value={soreness} onChange={setSoreness} />
-        <Slider label="Stress" value={stress} onChange={setStress} />
-        <Slider label="Vermoeidheid" value={fatigue} onChange={setFatigue} />
+        <ScorePicker label="Spierpijn" value={soreness} onChange={setSoreness} />
+        <ScorePicker label="Stress" value={stress} onChange={setStress} />
+        <ScorePicker label="Vermoeidheid" value={fatigue} onChange={setFatigue} />
 
         {error && <p className="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-300">{error}</p>}
         {success && <p className="rounded-lg bg-lime/10 px-3 py-2 text-sm text-lime">{success}</p>}

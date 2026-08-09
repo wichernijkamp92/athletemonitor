@@ -60,6 +60,16 @@ create table if not exists records (
 );
 
 -- ============================================================
+-- Migratie: trainingsfocus (toegevoegd na de eerste versie van dit schema)
+-- ============================================================
+-- Alleen relevant bij sessions.type = 'training'. Idempotent: kan veilig opnieuw
+-- gedraaid worden, ook op een database waar sessions al bestaat en data bevat.
+alter table sessions add column if not exists training_focus text;
+alter table sessions drop constraint if exists sessions_training_focus_check;
+alter table sessions add constraint sessions_training_focus_check
+  check (training_focus is null or training_focus in ('acceleratie', 'speed', 'speed_endurance', 'ext_tempos', 'aeroob'));
+
+-- ============================================================
 -- Indexen
 -- ============================================================
 create index if not exists idx_rpe_initials on rpe_entries(initials);

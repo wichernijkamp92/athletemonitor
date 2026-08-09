@@ -32,7 +32,17 @@ import {
   SEASON_LABELS,
   START_TYPE_LABELS,
   SESSION_TYPE_LABELS,
+  TRAINING_FOCUS_LABELS,
 } from "@/lib/constants";
+
+function sessionTypeLabel(session) {
+  if (!session) return "";
+  const base = SESSION_TYPE_LABELS[session.type] || session.type;
+  if (session.type === "training" && session.training_focus) {
+    return `${base} - ${TRAINING_FOCUS_LABELS[session.training_focus] || session.training_focus}`;
+  }
+  return base;
+}
 
 const STATUS_STYLES = {
   hoog: "bg-red-500/10 text-red-300",
@@ -161,9 +171,9 @@ export default function OverviewDashboard() {
         id: `rpe-${e.id}`,
         date: e.date,
         type: "RPE",
-        detail: `RPE ${e.rpe} - ${e.session?.label ? e.session.label + " - " : ""}${
-          SESSION_TYPE_LABELS[e.session?.type] || ""
-        } (${e.duration} min, load ${e.load})`,
+        detail: `RPE ${e.rpe} - ${e.session?.label ? e.session.label + " - " : ""}${sessionTypeLabel(
+          e.session
+        )} (${e.duration} min, load ${e.load})`,
       })
     );
     athleteWellness.forEach((e) =>
@@ -282,7 +292,7 @@ export default function OverviewDashboard() {
                           <td className="px-4 py-2">{formatDateNL(e.date)}</td>
                           <td className="px-4 py-2">
                             {e.session?.label ? `${e.session.label} - ` : ""}
-                            {SESSION_TYPE_LABELS[e.session?.type] || ""} ({e.duration} min)
+                            {sessionTypeLabel(e.session)} ({e.duration} min)
                           </td>
                           <td className="px-4 py-2">{e.rpe}</td>
                           <td className="px-4 py-2">{e.load}</td>

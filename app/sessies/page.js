@@ -3,8 +3,14 @@
 import { useEffect, useState } from "react";
 import PinGate from "@/components/PinGate";
 import ConfirmDialog from "@/components/ConfirmDialog";
-import { COACH_PIN, SESSION_TYPE_LABELS } from "@/lib/constants";
-import { fetchSessions, createSession, deleteSession } from "@/lib/api";
+import ButtonGroup from "@/components/ButtonGroup";
+import {
+  COACH_PIN,
+  SESSION_TYPE_LABELS,
+  SESSION_PART_OF_DAY,
+  TRAINING_FOCUS_LABELS,
+} from "@/lib/constants";
+import { fetchSessions, createSession, updateSession, deleteSession } from "@/lib/api";
 import { todayStr, formatDateNL } from "@/lib/date";
 
 const EMPTY_FORM = {
@@ -12,11 +18,28 @@ const EMPTY_FORM = {
   label: "",
   duration: "60",
   type: "training",
+  trainingFocus: "",
   content: "",
 };
 
+const TYPE_OPTIONS = Object.entries(SESSION_TYPE_LABELS).map(([value, label]) => ({ value, label }));
+const PART_OF_DAY_OPTIONS = SESSION_PART_OF_DAY.map((v) => ({ value: v, label: v }));
+const TRAINING_FOCUS_OPTIONS = Object.entries(TRAINING_FOCUS_LABELS).map(([value, label]) => ({
+  value,
+  label,
+}));
+
+function sessionSummary(s) {
+  const parts = [formatDateNL(s.date)];
+  if (s.label) parts.push(s.label);
+  parts.push(SESSION_TYPE_LABELS[s.type] || s.type);
+  if (s.training_focus) parts.push(TRAINING_FOCUS_LABELS[s.training_focus] || s.training_focus);
+  return `${parts.join(" - ")} (${s.duration} min)`;
+}
+
 function SessionsManager() {
   const [form, setForm] = useState(EMPTY_FORM);
+  const [editingId, setEditingId] = useState(null);
   const [sessions, setSessions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -42,7 +65,31 @@ function SessionsManager() {
   }
 
   function update(field, value) {
-    setForm((f) => ({ ...f, [field]: value }));
+    setForm((f) => {
+      const next = { ...f, [field]: value };
+      if (field === "type" && value === "wedstrijd") next.trainingFocus = "";
+      return next;
+    });
+  }
+
+  function startEdit(s) {
+    setEditingId(s.id);
+    setForm({
+      date: s.date,
+      label: s.label || "",
+      duration: String(s.duration),
+      type: s.type,
+      trainingFocus: s.training_focus || "",
+      content: s.content || "",
+    });
+    setError("");
+    setSuccess("");
+  }
+
+  function cancelEdit() {
+    setEditingId(null);
+    setForm(EMPTY_FORM);
+    setError("");
   }
 
   async function handleSubmit(e) {
@@ -55,16 +102,25 @@ function SessionsManager() {
       return;
     }
 
+    const payload = {
+      date: form.date,
+      label: form.label,
+      duration: Number(form.duration),
+      type: form.type,
+      training_focus: form.trainingFocus,
+      content: form.content,
+    };
+
     setSaving(true);
     try {
-      await createSession({
-        date: form.date,
-        label: form.label,
-        duration: Number(form.duration),
-        type: form.type,
-        content: form.content,
-      });
-      setSuccess("Sessie aangemaakt.");
+      if (editingId) {
+        await updateSession(editingId, payload);
+        setSuccess("Sessie bijgewerkt.");
+      } else {
+        await createSession(payload);
+        setSuccess("Sessie aangemaakt.");
+      }
+      setEditingId(null);
       setForm({ ...EMPTY_FORM, date: form.date });
       await load();
     } catch (err) {
@@ -79,6 +135,7 @@ function SessionsManager() {
     setDeleting(true);
     try {
       await deleteSession(toDelete.id);
+      if (editingId === toDelete.id) cancelEdit();
       setToDelete(null);
       await load();
     } catch (err) {
@@ -96,6 +153,10 @@ function SessionsManager() {
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-4 rounded-xl bg-panel p-4">
+        {editingId && (
+          <p className="rounded-lg bg-lime/10 px-3 py-2 text-sm text-lime">Je bewerkt een bestaande sessie.</p>
+        )}
+
         <div className="grid grid-cols-2 gap-3">
           <div>
             <label className="mb-2 block text-sm text-subtext">Datum</label>
@@ -107,19 +168,6 @@ function SessionsManager() {
             />
           </div>
           <div>
-            <label className="mb-2 block text-sm text-subtext">Label (optioneel)</label>
-            <input
-              type="text"
-              placeholder="bv. Ochtend"
-              value={form.label}
-              onChange={(e) => update("label", e.target.value)}
-              className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
-            />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3">
-          <div>
             <label className="mb-2 block text-sm text-subtext">Duur (minuten)</label>
             <input
               type="number"
@@ -129,21 +177,30 @@ function SessionsManager() {
               className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
             />
           </div>
-          <div>
-            <label className="mb-2 block text-sm text-subtext">Type</label>
-            <select
-              value={form.type}
-              onChange={(e) => update("type", e.target.value)}
-              className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-fg outline-none focus:border-lime"
-            >
-              {Object.entries(SESSION_TYPE_LABELS).map(([k, label]) => (
-                <option key={k} value={k}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </div>
         </div>
+
+        <div>
+          <label className="mb-2 block text-sm text-subtext">Dagdeel (optioneel, bij 2x per dag)</label>
+          <ButtonGroup options={PART_OF_DAY_OPTIONS} value={form.label} onChange={(v) => update("label", v)} columns={3} toggle />
+        </div>
+
+        <div>
+          <label className="mb-2 block text-sm text-subtext">Type</label>
+          <ButtonGroup options={TYPE_OPTIONS} value={form.type} onChange={(v) => update("type", v)} columns={2} />
+        </div>
+
+        {form.type === "training" && (
+          <div>
+            <label className="mb-2 block text-sm text-subtext">Trainingsfocus (optioneel)</label>
+            <ButtonGroup
+              options={TRAINING_FOCUS_OPTIONS}
+              value={form.trainingFocus}
+              onChange={(v) => update("trainingFocus", v)}
+              columns={3}
+              toggle
+            />
+          </div>
+        )}
 
         <div>
           <label className="mb-2 block text-sm text-subtext">Inhoud (optioneel)</label>
@@ -159,13 +216,24 @@ function SessionsManager() {
         {error && <p className="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-300">{error}</p>}
         {success && <p className="rounded-lg bg-lime/10 px-3 py-2 text-sm text-lime">{success}</p>}
 
-        <button
-          type="submit"
-          disabled={saving}
-          className="w-full rounded-lg bg-lime py-2 font-semibold text-bg disabled:opacity-60"
-        >
-          {saving ? "Bezig..." : "Sessie aanmaken"}
-        </button>
+        <div className="flex gap-3">
+          <button
+            type="submit"
+            disabled={saving}
+            className="flex-1 rounded-lg bg-lime py-2 font-semibold text-bg disabled:opacity-60"
+          >
+            {saving ? "Bezig..." : editingId ? "Wijzigingen opslaan" : "Sessie aanmaken"}
+          </button>
+          {editingId && (
+            <button
+              type="button"
+              onClick={cancelEdit}
+              className="rounded-lg border border-white/10 px-4 py-2 text-sm text-fg"
+            >
+              Annuleren
+            </button>
+          )}
+        </div>
       </form>
 
       <div className="rounded-xl bg-panel p-4">
@@ -177,21 +245,23 @@ function SessionsManager() {
         ) : (
           <div className="space-y-2">
             {sessions.map((s) => (
-              <div key={s.id} className="flex items-center justify-between rounded-lg border border-white/10 px-3 py-2">
-                <div>
-                  <p className="text-sm text-fg">
-                    {formatDateNL(s.date)}
-                    {s.label ? ` - ${s.label}` : ""} - {SESSION_TYPE_LABELS[s.type] || s.type} ({s.duration} min)
-                  </p>
-                  {s.content && <p className="mt-1 text-xs text-subtext">{s.content}</p>}
+              <div key={s.id} className="rounded-lg border border-white/10 px-3 py-2">
+                <div className="flex items-start justify-between gap-3">
+                  <p className="text-sm text-fg">{sessionSummary(s)}</p>
+                  <div className="flex shrink-0 gap-3">
+                    <button type="button" onClick={() => startEdit(s)} className="text-sm text-lime underline">
+                      bewerken
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setToDelete(s)}
+                      className="text-sm text-red-300 underline"
+                    >
+                      verwijderen
+                    </button>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setToDelete(s)}
-                  className="text-sm text-red-300 underline"
-                >
-                  verwijderen
-                </button>
+                {s.content && <p className="mt-1 text-xs text-subtext">{s.content}</p>}
               </div>
             ))}
           </div>

@@ -15,7 +15,24 @@ import {
 } from "@/lib/constants";
 import { fetchRecords, createRecord, deleteRecord } from "@/lib/api";
 import { todayStr, formatDateNL } from "@/lib/date";
-import { recordSpeedMs, msToKmh } from "@/lib/calculations";
+import {
+  recordSpeedMs,
+  msToKmh,
+  computeWedstrijdPBs,
+  computeSprintPBs,
+  computeAllJumpPBs,
+  computeMAS,
+} from "@/lib/calculations";
+
+function PbCard({ label, value, sub }) {
+  return (
+    <div className="rounded-lg border border-white/10 bg-bg px-3 py-2">
+      <p className="text-xs text-subtext">{label}</p>
+      <p className="text-sm font-semibold text-fg">{value}</p>
+      {sub && <p className="text-xs text-subtext">{sub}</p>}
+    </div>
+  );
+}
 
 const EMPTY_FORM = {
   type: "sprint",
@@ -84,6 +101,11 @@ function RecordFormContent() {
     () => records.filter((r) => r.initials === initials).sort((a, b) => new Date(b.date) - new Date(a.date)),
     [records, initials]
   );
+
+  const wedstrijdPBs = useMemo(() => computeWedstrijdPBs(ownRecords), [ownRecords]);
+  const sprintPBs = useMemo(() => computeSprintPBs(ownRecords), [ownRecords]);
+  const jumpPBs = useMemo(() => computeAllJumpPBs(ownRecords), [ownRecords]);
+  const mas = useMemo(() => computeMAS(ownRecords), [ownRecords]);
 
   function update(field, value) {
     setForm((f) => {
@@ -334,6 +356,55 @@ function RecordFormContent() {
           {saving ? "Bezig..." : "Opslaan"}
         </button>
       </form>
+
+      {initials && (
+        <>
+          <div className="rounded-xl bg-panel p-4">
+            <h2 className="mb-3 font-semibold text-fg">Mijn wedstrijd-PR&apos;s</h2>
+            {wedstrijdPBs.length === 0 ? (
+              <p className="text-sm text-subtext">Nog geen wedstrijdresultaten.</p>
+            ) : (
+              <div className="grid grid-cols-2 gap-2 md:grid-cols-3">
+                {wedstrijdPBs.map((r) => {
+                  const speed = recordSpeedMs(r);
+                  return (
+                    <PbCard
+                      key={`${r.season}-${r.event}`}
+                      label={`${SEASON_LABELS[r.season] || r.season} - ${r.event}`}
+                      value={`${r.duration}s`}
+                      sub={speed != null ? `${speed.toFixed(2)} m/s` : null}
+                    />
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl bg-panel p-4">
+            <h2 className="mb-3 font-semibold text-fg">Mijn test-PR&apos;s</h2>
+            <div className="grid grid-cols-2 gap-2 md:grid-cols-3">
+              {sprintPBs.map((r) => {
+                const speed = recordSpeedMs(r);
+                return (
+                  <PbCard
+                    key={`${r.distance}-${r.start_type}`}
+                    label={`${r.distance}m (${START_TYPE_LABELS[r.start_type] || r.start_type})`}
+                    value={`${r.duration}s`}
+                    sub={speed != null ? `${speed.toFixed(2)} m/s` : null}
+                  />
+                );
+              })}
+              <PbCard label="Time Trial (MAS)" value={mas != null ? `${mas.toFixed(2)} m/s` : "—"} />
+              <PbCard label="Squat Jump" value={jumpPBs.sj ? `${jumpPBs.sj.height} cm` : "—"} />
+              <PbCard label="Countermovement Jump" value={jumpPBs.cmj ? `${jumpPBs.cmj.height} cm` : "—"} />
+              <PbCard label="Drop Jump" value={jumpPBs.dj ? `${jumpPBs.dj.height} cm` : "—"} />
+            </div>
+            {sprintPBs.length === 0 && (
+              <p className="mt-2 text-xs text-subtext">Nog geen sprintresultaten.</p>
+            )}
+          </div>
+        </>
+      )}
 
       <div className="rounded-xl bg-panel p-4">
         <h2 className="mb-3 font-semibold text-fg">Mijn records</h2>
