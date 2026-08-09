@@ -11,6 +11,7 @@ import {
   TRAINING_FOCUS_LABELS,
   RPE_LABELS,
   SESSION_PART_OF_DAY,
+  EXERCISE_KIND_LABELS,
 } from "@/lib/constants";
 import { RPE_COLOR_RANGE } from "@/lib/colors";
 import {
@@ -22,6 +23,7 @@ import {
   fetchSessionExerciseTargets,
   fetchExerciseLogs,
   upsertExerciseLog,
+  addAdHocExerciseResult,
   createSession,
 } from "@/lib/api";
 import { todayStr, addDays, formatDateNL } from "@/lib/date";
@@ -31,6 +33,7 @@ const RPE_VALUES = Array.from({ length: 10 }, (_, i) => i + 1);
 const TYPE_OPTIONS = Object.entries(SESSION_TYPE_LABELS).map(([value, label]) => ({ value, label }));
 const PART_OF_DAY_OPTIONS = SESSION_PART_OF_DAY.map((v) => ({ value: v, label: v }));
 const TRAINING_FOCUS_OPTIONS = Object.entries(TRAINING_FOCUS_LABELS).map(([value, label]) => ({ value, label }));
+const KIND_OPTIONS = Object.entries(EXERCISE_KIND_LABELS).map(([value, label]) => ({ value, label }));
 
 const OWN_SESSION_EMPTY = {
   date: todayStr(),
@@ -53,22 +56,32 @@ function logKey(exerciseId, setNumber) {
   return `${exerciseId}_${setNumber}`;
 }
 
-// Leesbare label voor één te loggen rij (herhaling/set), met de doelwaarden van de
-// coach als referentie (afstand/richttijd/intensiteit bij sprint, reps/gewicht bij kracht).
-function targetLabel(ex, target) {
-  if (ex.kind === "sprint") {
-    const parts = [];
-    if (target.target_distance != null) parts.push(`${target.target_distance}m`);
-    if (target.target_time != null) parts.push(`doel ${target.target_time}s`);
-    if (target.intensity_pct != null) parts.push(`${target.intensity_pct}%`);
-    if (target.rest_note) parts.push(target.rest_note);
-    return `${target.position}. ${parts.join(", ")}`;
-  }
-  const parts = [];
-  if (target.target_reps != null) parts.push(`${target.target_reps} reps`);
-  if (target.target_weight != null) parts.push(`${target.target_weight}kg`);
-  if (target.rest_note) parts.push(target.rest_note);
-  return `Set ${target.position}: ${parts.join(", ")}`;
+// Groepeert de doelwaarden van een oefening in kolommen (per afstand bij sprint, per
+// reps bij kracht) met één rij per "ronde" - zo wordt een ladder (50-60-70-90m, 2 ronden)
+// een compacte tabel i.p.v. een lange lijst van losse regels. Bij gewone rechte sets
+// (steeds dezelfde afstand/reps) levert dit gewoon één kolom met meerdere rijen op.
+function buildTargetGrid(ex, exTargets) {
+  const columns = [];
+  const byColumn = new Map();
+  exTargets.forEach((t) => {
+    const key = ex.kind === "sprint" ? t.target_distance ?? "?" : t.target_reps ?? "?";
+    if (!byColumn.has(key)) {
+      byColumn.set(key, []);
+      columns.push(key);
+    }
+    byColumn.get(key).push(t);
+  });
+  const rounds = columns.reduce((max, key) => Math.max(max, byColumn.get(key).length), 0);
+  return { columns, byColumn, rounds };
+}
+
+function columnHeaderLabel(ex, key, sample) {
+  const parts = [ex.kind === "sprint" ? `${key}m` : `${key} reps`];
+  if (ex.kind === "sprint" && sample?.target_time != null) parts.push(`doel ${sample.target_time}s`);
+  if (ex.kind === "sprint" && sample?.intensity_pct != null) parts.push(`${sample.intensity_pct}%`);
+  if (ex.kind === "strength" && sample?.target_weight != null) parts.push(`${sample.target_weight}kg`);
+  if (sample?.rest_note) parts.push(sample.rest_note);
+  return parts;
 }
 
 function AddOwnSession({ initials, onCreated }) {
@@ -200,6 +213,150 @@ function AddOwnSession({ initials, onCreated }) {
   );
 }
 
+function AddAdHocResult({ sessionId, initials, existingCount, onAdded }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [kind, setKind] = useState("sprint");
+  const [distance, setDistance] = useState("");
+  const [time, setTime] = useState("");
+  const [reps, setReps] = useState("");
+  const [weight, setWeight] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    setError("");
+
+    if (!name.trim()) {
+      setError("Vul een naam in.");
+      return;
+    }
+    if (kind === "sprint" && time === "") {
+      setError("Vul een tijd in.");
+      return;
+    }
+    if (kind === "strength" && weight === "") {
+      setError("Vul een gewicht in.");
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const result = await addAdHocExerciseResult({
+        sessionId,
+        initials,
+        name: name.trim(),
+        kind,
+        position: existingCount,
+        distance: distance !== "" ? Number(distance) : null,
+        time: time !== "" ? Number(time) : null,
+        reps: reps !== "" ? Number(reps) : null,
+        weight: weight !== "" ? Number(weight) : null,
+      });
+      setName("");
+      setDistance("");
+      setTime("");
+      setReps("");
+      setWeight("");
+      setOpen(false);
+      onAdded(result);
+    } catch (err) {
+      setError("Opslaan mislukt: " + err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen(true);
+        }}
+        className="w-full rounded-lg border border-dashed border-white/20 py-1.5 text-xs text-subtext hover:border-lime/50 hover:text-lime"
+      >
+        + eigen resultaat toevoegen
+      </button>
+    );
+  }
+
+  return (
+    <div onClick={(e) => e.stopPropagation()} className="space-y-2 rounded-lg border border-white/10 p-3">
+      <input
+        type="text"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        placeholder="bv. Squat of 60m"
+        className="w-full rounded-lg border border-white/10 bg-bg px-2 py-1.5 text-sm text-fg outline-none focus:border-lime"
+      />
+      <ButtonGroup options={KIND_OPTIONS} value={kind} onChange={setKind} columns={2} />
+      {kind === "sprint" ? (
+        <div className="grid grid-cols-2 gap-2">
+          <input
+            type="number"
+            step="0.1"
+            value={distance}
+            onChange={(e) => setDistance(e.target.value)}
+            placeholder="afstand (m)"
+            className="w-full rounded-lg border border-white/10 bg-bg px-2 py-1.5 text-sm text-fg outline-none focus:border-lime"
+          />
+          <input
+            type="number"
+            step="0.01"
+            value={time}
+            onChange={(e) => setTime(e.target.value)}
+            placeholder="tijd (s)"
+            className="w-full rounded-lg border border-white/10 bg-bg px-2 py-1.5 text-sm text-fg outline-none focus:border-lime"
+          />
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-2">
+          <input
+            type="number"
+            value={reps}
+            onChange={(e) => setReps(e.target.value)}
+            placeholder="reps"
+            className="w-full rounded-lg border border-white/10 bg-bg px-2 py-1.5 text-sm text-fg outline-none focus:border-lime"
+          />
+          <input
+            type="number"
+            step="0.5"
+            value={weight}
+            onChange={(e) => setWeight(e.target.value)}
+            placeholder="kg"
+            className="w-full rounded-lg border border-white/10 bg-bg px-2 py-1.5 text-sm text-fg outline-none focus:border-lime"
+          />
+        </div>
+      )}
+      {error && <p className="rounded-lg bg-red-500/10 px-2 py-1 text-xs text-red-300">{error}</p>}
+      <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={handleSubmit}
+          disabled={saving}
+          className="flex-1 rounded-lg bg-lime py-1.5 text-xs font-semibold text-bg disabled:opacity-60"
+        >
+          {saving ? "Bezig..." : "Toevoegen"}
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpen(false);
+          }}
+          className="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-fg"
+        >
+          Annuleren
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function RpeFormContent() {
   const [initials, setInitials] = useState("");
   const [sessions, setSessions] = useState([]);
@@ -326,6 +483,23 @@ function RpeFormContent() {
     setLogInputs((prev) => ({ ...prev, [key]: { ...prev[key], [field]: value } }));
   }
 
+  // Voegt een ad-hoc gelogd resultaat direct toe aan de lokale state (geen volledige
+  // herlaad-cyclus), zodat eventuele nog niet opgeslagen invoer elders in het paneel
+  // niet verloren gaat.
+  function handleAdHocAdded({ exercise, target, log }) {
+    setExercises((prev) => [...prev, exercise]);
+    setTargets((prev) => [...prev, target]);
+    setLogs((prev) => [...prev, log]);
+    setLogInputs((prev) => ({
+      ...prev,
+      [logKey(exercise.id, target.position)]: {
+        value_time: log.value_time ?? "",
+        value_weight: log.value_weight ?? "",
+        reps_completed: log.reps_completed ?? "",
+      },
+    }));
+  }
+
   async function handleSave(session) {
     if (!rpeValue) {
       setSaveError("Kies een RPE-waarde.");
@@ -436,55 +610,95 @@ function RpeFormContent() {
                     </button>
 
                     {open && (
-                      <div className="mt-2 space-y-4 rounded-lg bg-panel p-4">
+                      <div className="mt-2 space-y-4 rounded-lg bg-panel p-4" onClick={(e) => e.stopPropagation()}>
                         {sessionExercises.map((ex) => {
                           const exTargets = targetsByExercise.get(ex.id) || [];
+                          const { columns, byColumn, rounds } = buildTargetGrid(ex, exTargets);
                           return (
                             <div key={ex.id} className="space-y-2">
                               <p className="text-sm font-medium text-fg">{ex.name}</p>
-                              <div className="space-y-2">
-                                {exTargets.map((t) => {
-                                  const input = logInputs[logKey(ex.id, t.position)] || {};
-                                  return (
-                                    <div key={t.id} className="flex items-center gap-2">
-                                      <span className="w-40 shrink-0 text-xs text-subtext">{targetLabel(ex, t)}</span>
-                                      {ex.kind === "sprint" ? (
-                                        <input
-                                          type="number"
-                                          step="0.01"
-                                          placeholder="tijd (s)"
-                                          value={input.value_time}
-                                          onChange={(e) => updateLogInput(ex.id, t.position, "value_time", e.target.value)}
-                                          className="w-24 rounded-lg border border-white/10 bg-bg px-2 py-1 text-sm text-fg outline-none focus:border-lime"
-                                        />
-                                      ) : (
-                                        <>
-                                          <input
-                                            type="number"
-                                            step="0.5"
-                                            placeholder="kg"
-                                            value={input.value_weight}
-                                            onChange={(e) => updateLogInput(ex.id, t.position, "value_weight", e.target.value)}
-                                            className="w-20 rounded-lg border border-white/10 bg-bg px-2 py-1 text-sm text-fg outline-none focus:border-lime"
-                                          />
-                                          <input
-                                            type="number"
-                                            placeholder="reps"
-                                            value={input.reps_completed}
-                                            onChange={(e) =>
-                                              updateLogInput(ex.id, t.position, "reps_completed", e.target.value)
-                                            }
-                                            className="w-16 rounded-lg border border-white/10 bg-bg px-2 py-1 text-sm text-fg outline-none focus:border-lime"
-                                          />
-                                        </>
-                                      )}
-                                    </div>
-                                  );
-                                })}
+                              <div className="overflow-x-auto">
+                                <table className="text-xs">
+                                  <thead>
+                                    <tr>
+                                      <th className="w-10" />
+                                      {columns.map((col) => {
+                                        const parts = columnHeaderLabel(ex, col, byColumn.get(col)[0]);
+                                        return (
+                                          <th key={col} className="px-1 pb-1 text-left align-bottom">
+                                            <div className="font-semibold text-fg">{parts[0]}</div>
+                                            {parts.slice(1).map((p, i) => (
+                                              <div key={i} className="font-normal text-subtext">
+                                                {p}
+                                              </div>
+                                            ))}
+                                          </th>
+                                        );
+                                      })}
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {Array.from({ length: rounds }, (_, roundIndex) => (
+                                      <tr key={roundIndex}>
+                                        <td className="pr-2 py-1 text-subtext">R{roundIndex + 1}</td>
+                                        {columns.map((col) => {
+                                          const t = byColumn.get(col)[roundIndex];
+                                          if (!t) return <td key={col} />;
+                                          const input = logInputs[logKey(ex.id, t.position)] || {};
+                                          return (
+                                            <td key={col} className="px-1 py-1">
+                                              {ex.kind === "sprint" ? (
+                                                <input
+                                                  type="number"
+                                                  step="0.01"
+                                                  placeholder="s"
+                                                  value={input.value_time}
+                                                  onChange={(e) =>
+                                                    updateLogInput(ex.id, t.position, "value_time", e.target.value)
+                                                  }
+                                                  className="w-16 rounded-lg border border-white/10 bg-bg px-1.5 py-1 text-xs text-fg outline-none focus:border-lime"
+                                                />
+                                              ) : (
+                                                <div className="flex flex-col gap-1">
+                                                  <input
+                                                    type="number"
+                                                    step="0.5"
+                                                    placeholder="kg"
+                                                    value={input.value_weight}
+                                                    onChange={(e) =>
+                                                      updateLogInput(ex.id, t.position, "value_weight", e.target.value)
+                                                    }
+                                                    className="w-16 rounded-lg border border-white/10 bg-bg px-1.5 py-1 text-xs text-fg outline-none focus:border-lime"
+                                                  />
+                                                  <input
+                                                    type="number"
+                                                    placeholder="reps"
+                                                    value={input.reps_completed}
+                                                    onChange={(e) =>
+                                                      updateLogInput(ex.id, t.position, "reps_completed", e.target.value)
+                                                    }
+                                                    className="w-16 rounded-lg border border-white/10 bg-bg px-1.5 py-1 text-xs text-fg outline-none focus:border-lime"
+                                                  />
+                                                </div>
+                                              )}
+                                            </td>
+                                          );
+                                        })}
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
                               </div>
                             </div>
                           );
                         })}
+
+                        <AddAdHocResult
+                          sessionId={session.id}
+                          initials={initials}
+                          existingCount={sessionExercises.length}
+                          onAdded={handleAdHocAdded}
+                        />
 
                         <div>
                           <p className="mb-2 text-sm text-subtext">RPE</p>
