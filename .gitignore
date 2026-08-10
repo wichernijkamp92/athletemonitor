@@ -17,3 +17,6 @@
 *.pem
 npm-debug.log*
 .vercel
+
+# lokale Claude Code tool-permissies (niet gedeeld)
+.claude/settings.local.json

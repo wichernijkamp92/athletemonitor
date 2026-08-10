@@ -5,6 +5,7 @@ import PinGate from "@/components/PinGate";
 import InitialsLock from "@/components/InitialsLock";
 import ScalePicker from "@/components/ScalePicker";
 import ButtonGroup from "@/components/ButtonGroup";
+import ConfirmDialog from "@/components/ConfirmDialog";
 import {
   ATHLETE_PIN,
   SESSION_TYPE_LABELS,
@@ -25,6 +26,8 @@ import {
   upsertExerciseLog,
   addAdHocExerciseResult,
   createSession,
+  updateSession,
+  deleteSession,
 } from "@/lib/api";
 import { todayStr, addDays, formatDateNL } from "@/lib/date";
 
@@ -213,6 +216,130 @@ function AddOwnSession({ initials, onCreated }) {
   );
 }
 
+function EditOwnSession({ session, onSaved, onCancel }) {
+  const [form, setForm] = useState({
+    date: session.date,
+    label: session.label || "",
+    duration: String(session.duration),
+    type: session.type,
+    trainingFocus: session.training_focus || "",
+    content: session.content || "",
+  });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  function update(field, value) {
+    setForm((f) => {
+      const next = { ...f, [field]: value };
+      if (field === "type" && value === "wedstrijd") next.trainingFocus = "";
+      return next;
+    });
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    setError("");
+    if (!form.date || !form.duration) {
+      setError("Vul datum en duur in.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const updated = await updateSession(session.id, {
+        date: form.date,
+        label: form.label,
+        duration: Number(form.duration),
+        type: form.type,
+        training_focus: form.trainingFocus,
+        content: form.content,
+      });
+      onSaved(updated);
+    } catch (err) {
+      setError("Opslaan mislukt: " + err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div onClick={(e) => e.stopPropagation()} className="space-y-3 rounded-lg border border-white/10 p-3">
+      <p className="text-sm font-medium text-fg">Eigen sessie bewerken</p>
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label className="mb-1 block text-xs text-subtext">Datum</label>
+          <input
+            type="date"
+            value={form.date}
+            onChange={(e) => update("date", e.target.value)}
+            className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-lime"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-xs text-subtext">Duur (minuten)</label>
+          <input
+            type="number"
+            min={1}
+            value={form.duration}
+            onChange={(e) => update("duration", e.target.value)}
+            className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-lime"
+          />
+        </div>
+      </div>
+      <div>
+        <label className="mb-1 block text-xs text-subtext">Dagdeel (optioneel)</label>
+        <ButtonGroup options={PART_OF_DAY_OPTIONS} value={form.label} onChange={(v) => update("label", v)} columns={3} toggle />
+      </div>
+      <div>
+        <label className="mb-1 block text-xs text-subtext">Type</label>
+        <ButtonGroup options={TYPE_OPTIONS} value={form.type} onChange={(v) => update("type", v)} columns={2} />
+      </div>
+      {form.type === "training" && (
+        <div>
+          <label className="mb-1 block text-xs text-subtext">Trainingsfocus (optioneel)</label>
+          <ButtonGroup
+            options={TRAINING_FOCUS_OPTIONS}
+            value={form.trainingFocus}
+            onChange={(v) => update("trainingFocus", v)}
+            columns={3}
+            toggle
+          />
+        </div>
+      )}
+      <div>
+        <label className="mb-1 block text-xs text-subtext">Wat heb je gedaan? (optioneel)</label>
+        <textarea
+          rows={2}
+          value={form.content}
+          onChange={(e) => update("content", e.target.value)}
+          className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-lime"
+        />
+      </div>
+      {error && <p className="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-300">{error}</p>}
+      <div className="flex gap-3">
+        <button
+          type="button"
+          onClick={handleSubmit}
+          disabled={saving}
+          className="flex-1 rounded-lg bg-lime py-2 text-sm font-semibold text-bg disabled:opacity-60"
+        >
+          {saving ? "Bezig..." : "Wijzigingen opslaan"}
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onCancel();
+          }}
+          className="rounded-lg border border-white/10 px-4 py-2 text-sm text-fg"
+        >
+          Annuleren
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function AddAdHocResult({ sessionId, initials, existingCount, onAdded }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -374,6 +501,11 @@ function RpeFormContent() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
 
+  const [editingSessionId, setEditingSessionId] = useState(null);
+  const [sessionToDelete, setSessionToDelete] = useState(null);
+  const [deletingSession, setDeletingSession] = useState(false);
+  const [sessionActionError, setSessionActionError] = useState("");
+
   useEffect(() => {
     if (!initials) {
       setSessions([]);
@@ -500,6 +632,28 @@ function RpeFormContent() {
     }));
   }
 
+  function handleSessionSaved(updatedSession) {
+    setSessions((prev) => prev.map((s) => (s.id === updatedSession.id ? updatedSession : s)));
+    setEditingSessionId(null);
+  }
+
+  async function handleDeleteSession() {
+    if (!sessionToDelete) return;
+    setDeletingSession(true);
+    setSessionActionError("");
+    try {
+      await deleteSession(sessionToDelete.id);
+      if (openSessionId === sessionToDelete.id) setOpenSessionId(null);
+      if (editingSessionId === sessionToDelete.id) setEditingSessionId(null);
+      setSessionToDelete(null);
+      setRefreshTick((t) => t + 1);
+    } catch (err) {
+      setSessionActionError("Verwijderen mislukt: " + err.message);
+    } finally {
+      setDeletingSession(false);
+    }
+  }
+
   async function handleSave(session) {
     if (!rpeValue) {
       setSaveError("Kies een RPE-waarde.");
@@ -611,6 +765,42 @@ function RpeFormContent() {
 
                     {open && (
                       <div className="mt-2 space-y-4 rounded-lg bg-panel p-4" onClick={(e) => e.stopPropagation()}>
+                        {session.created_by === "athlete" && session.owner_initials === initials && (
+                          <>
+                            {editingSessionId === session.id ? (
+                              <EditOwnSession
+                                session={session}
+                                onSaved={handleSessionSaved}
+                                onCancel={() => setEditingSessionId(null)}
+                              />
+                            ) : (
+                              <div className="flex gap-4">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setEditingSessionId(session.id);
+                                  }}
+                                  className="text-sm text-lime underline"
+                                >
+                                  sessie bewerken
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSessionActionError("");
+                                    setSessionToDelete(session);
+                                  }}
+                                  className="text-sm text-red-300 underline"
+                                >
+                                  sessie verwijderen
+                                </button>
+                              </div>
+                            )}
+                          </>
+                        )}
+
                         {sessionExercises.map((ex) => {
                           const exTargets = targetsByExercise.get(ex.id) || [];
                           const { columns, byColumn, rounds } = buildTargetGrid(ex, exTargets);
@@ -735,6 +925,19 @@ function RpeFormContent() {
           )}
         </>
       )}
+
+      {sessionActionError && (
+        <p className="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-300">{sessionActionError}</p>
+      )}
+
+      <ConfirmDialog
+        open={!!sessionToDelete}
+        title="Sessie verwijderen"
+        message="Weet je zeker dat je deze sessie wilt verwijderen? Je RPE en gelogde resultaten hierbij worden ook verwijderd."
+        busy={deletingSession}
+        onCancel={() => setSessionToDelete(null)}
+        onConfirm={handleDeleteSession}
+      />
     </div>
   );
 }
