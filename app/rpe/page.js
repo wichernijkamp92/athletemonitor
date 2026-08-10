@@ -29,6 +29,7 @@ import {
   createSession,
   updateSession,
   deleteSession,
+  deleteRpeEntry,
 } from "@/lib/api";
 import { todayStr, addDays, formatDateNL } from "@/lib/date";
 
@@ -624,6 +625,9 @@ function RpeFormContent() {
   const [deletingSession, setDeletingSession] = useState(false);
   const [sessionActionError, setSessionActionError] = useState("");
 
+  const [entryToDelete, setEntryToDelete] = useState(null);
+  const [deletingEntry, setDeletingEntry] = useState(false);
+
   useEffect(() => {
     if (!initials) {
       setSessions([]);
@@ -810,6 +814,24 @@ function RpeFormContent() {
       setSessionActionError("Verwijderen mislukt: " + err.message);
     } finally {
       setDeletingSession(false);
+    }
+  }
+
+  // Verwijdert alleen de eigen RPE-invulling (niet de hele sessie) - handig om per
+  // ongeluk of test-invoer weer weg te halen zonder de sessie of andermans data te raken.
+  async function handleDeleteEntry() {
+    if (!entryToDelete) return;
+    setDeletingEntry(true);
+    setSaveError("");
+    try {
+      await deleteRpeEntry(entryToDelete.id);
+      setEntryToDelete(null);
+      setOpenSessionId(null);
+      setRefreshTick((t) => t + 1);
+    } catch (err) {
+      setSaveError("Verwijderen mislukt: " + err.message);
+    } finally {
+      setDeletingEntry(false);
     }
   }
 
@@ -1127,14 +1149,25 @@ function RpeFormContent() {
                         {saveError && (
                           <p className="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-300">{saveError}</p>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => handleSave(session)}
-                          disabled={saving}
-                          className="w-full rounded-lg bg-lime py-2 font-semibold text-bg disabled:opacity-60"
-                        >
-                          {saving ? "Bezig..." : done ? "Wijzigingen opslaan" : "Opslaan"}
-                        </button>
+                        <div className="flex gap-3">
+                          <button
+                            type="button"
+                            onClick={() => handleSave(session)}
+                            disabled={saving}
+                            className="flex-1 rounded-lg bg-lime py-2 font-semibold text-bg disabled:opacity-60"
+                          >
+                            {saving ? "Bezig..." : done ? "Wijzigingen opslaan" : "Opslaan"}
+                          </button>
+                          {done && (
+                            <button
+                              type="button"
+                              onClick={() => setEntryToDelete(entry)}
+                              className="rounded-lg border border-red-500/40 px-4 py-2 text-sm text-red-300"
+                            >
+                              Verwijderen
+                            </button>
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -1156,6 +1189,15 @@ function RpeFormContent() {
         busy={deletingSession}
         onCancel={() => setSessionToDelete(null)}
         onConfirm={handleDeleteSession}
+      />
+
+      <ConfirmDialog
+        open={!!entryToDelete}
+        title="RPE verwijderen"
+        message="Weet je zeker dat je je RPE-invulling voor deze sessie wilt verwijderen? De sessie zelf blijft bestaan."
+        busy={deletingEntry}
+        onCancel={() => setEntryToDelete(null)}
+        onConfirm={handleDeleteEntry}
       />
     </div>
   );

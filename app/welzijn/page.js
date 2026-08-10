@@ -4,9 +4,15 @@ import { useEffect, useMemo, useState } from "react";
 import PinGate from "@/components/PinGate";
 import InitialsLock from "@/components/InitialsLock";
 import ScalePicker from "@/components/ScalePicker";
+import ConfirmDialog from "@/components/ConfirmDialog";
 import { ATHLETE_PIN, WELLNESS_LABELS } from "@/lib/constants";
 import { WELLNESS_COLOR_RANGE } from "@/lib/colors";
-import { fetchWellnessEntriesByInitials, createWellnessEntry, updateWellnessEntry } from "@/lib/api";
+import {
+  fetchWellnessEntriesByInitials,
+  createWellnessEntry,
+  updateWellnessEntry,
+  deleteWellnessEntry,
+} from "@/lib/api";
 import { todayStr, addDays, formatDateNL } from "@/lib/date";
 
 const DAYS_BACK = 13; // toont de laatste 14 dagen (incl. vandaag)
@@ -48,6 +54,9 @@ function WellnessFormContent() {
   const [fatigue, setFatigue] = useState(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
+
+  const [toDelete, setToDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   const days = useMemo(buildDayList, []);
 
@@ -119,6 +128,21 @@ function WellnessFormContent() {
     }
   }
 
+  async function handleDelete() {
+    if (!toDelete) return;
+    setDeleting(true);
+    try {
+      await deleteWellnessEntry(toDelete.id);
+      if (openDate === toDelete.date) setOpenDate(null);
+      setToDelete(null);
+      setRefreshTick((t) => t + 1);
+    } catch (err) {
+      setSaveError("Verwijderen mislukt: " + err.message);
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div>
@@ -168,14 +192,25 @@ function WellnessFormContent() {
                     {saveError && (
                       <p className="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-300">{saveError}</p>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => handleSave(date)}
-                      disabled={saving}
-                      className="w-full rounded-lg bg-lime py-2 font-semibold text-bg disabled:opacity-60"
-                    >
-                      {saving ? "Bezig..." : done ? "Wijzigingen opslaan" : "Opslaan"}
-                    </button>
+                    <div className="flex gap-3">
+                      <button
+                        type="button"
+                        onClick={() => handleSave(date)}
+                        disabled={saving}
+                        className="flex-1 rounded-lg bg-lime py-2 font-semibold text-bg disabled:opacity-60"
+                      >
+                        {saving ? "Bezig..." : done ? "Wijzigingen opslaan" : "Opslaan"}
+                      </button>
+                      {done && (
+                        <button
+                          type="button"
+                          onClick={() => setToDelete(entry)}
+                          className="rounded-lg border border-red-500/40 px-4 py-2 text-sm text-red-300"
+                        >
+                          Verwijderen
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
@@ -183,6 +218,15 @@ function WellnessFormContent() {
           })}
         </div>
       )}
+
+      <ConfirmDialog
+        open={!!toDelete}
+        title="Welzijn verwijderen"
+        message="Weet je zeker dat je de welzijnsinvulling van deze dag wilt verwijderen?"
+        busy={deleting}
+        onCancel={() => setToDelete(null)}
+        onConfirm={handleDelete}
+      />
     </div>
   );
 }
