@@ -47,12 +47,30 @@ function sessionSummary(s) {
   return `${parts.join(" - ")} (${s.duration} min)`;
 }
 
+// Groepeert een platte rijenlijst op het serienummer, in volgorde van voorkomen.
+function groupRoundsGeneric(targets, roundKey) {
+  const groups = new Map();
+  const order = [];
+  targets.forEach((t) => {
+    const r = t[roundKey] || 1;
+    if (!groups.has(r)) {
+      groups.set(r, []);
+      order.push(r);
+    }
+    groups.get(r).push(t);
+  });
+  return order.map((r) => groups.get(r));
+}
+
 // Vat de doelwaarden van een oefening samen tot leesbare tekst. Zijn alle rijen
-// identiek (rechte sets), dan "Nx 150m"; verschillen ze (ladder/piramide), dan wordt de
-// hele reeks uitgeschreven (bv. "50m-60m-70m-90m").
+// identiek (rechte sets), dan "Nx 150m" (of "2x 3x70m" bij meerdere gelijke series);
+// verschillen ze (ladder/piramide), dan wordt de hele reeks uitgeschreven (bv.
+// "50m-60m-70m-90m").
 function summarizeTargets(ex, targets) {
   if (!targets || targets.length === 0) return ex.name;
   const first = targets[0];
+  const rounds = groupRoundsGeneric(targets, "round_number");
+  const evenRounds = rounds.length > 1 && rounds.every((r) => r.length === rounds[0].length);
 
   if (ex.kind === "sprint") {
     const allSame = targets.every((t) => t.target_distance === first.target_distance && t.target_time === first.target_time);
@@ -60,7 +78,8 @@ function summarizeTargets(ex, targets) {
       const dist = first.target_distance ? ` ${first.target_distance}m` : "";
       const time = first.target_time ? ` in ${first.target_time}s` : "";
       const rest = first.rest_note ? `, ${first.rest_note}` : "";
-      return `${ex.name}: ${targets.length}x${dist}${time}${rest}`;
+      const count = evenRounds ? `${rounds.length}x ${rounds[0].length}x` : `${targets.length}x`;
+      return `${ex.name}: ${count}${dist}${time}${rest}`;
     }
     const list = targets.map((t) => (t.target_distance != null ? `${t.target_distance}m` : "?")).join("-");
     return `${ex.name}: ${list}`;
@@ -70,7 +89,8 @@ function summarizeTargets(ex, targets) {
   if (allSame) {
     const weight = first.target_weight ? ` @ ${first.target_weight}kg` : "";
     const rest = first.rest_note ? `, ${first.rest_note}` : "";
-    return `${ex.name}: ${targets.length}x${first.target_reps || "?"}${weight}${rest}`;
+    const count = evenRounds ? `${rounds.length}x ${rounds[0].length}x` : `${targets.length}x`;
+    return `${ex.name}: ${count}${first.target_reps || "?"}${weight}${rest}`;
   }
   const list = targets.map((t) => `${t.target_reps ?? "?"}x${t.target_weight ?? "?"}kg`).join(", ");
   return `${ex.name}: ${list}`;
@@ -83,6 +103,9 @@ function buildContentFromExercises(exercises) {
     .filter((ex) => ex.name.trim() && ex.targets.length > 0)
     .map((ex) => {
       const first = ex.targets[0];
+      const rounds = groupRoundsGeneric(ex.targets, "roundNumber");
+      const evenRounds = rounds.length > 1 && rounds.every((r) => r.length === rounds[0].length);
+
       if (ex.kind === "sprint") {
         const allSame = ex.targets.every(
           (t) => t.targetDistance === first.targetDistance && t.targetTime === first.targetTime
@@ -91,7 +114,8 @@ function buildContentFromExercises(exercises) {
           const dist = first.targetDistance ? ` ${first.targetDistance}m` : "";
           const time = first.targetTime ? ` in ${first.targetTime}s` : "";
           const rest = first.restNote ? `, ${first.restNote}` : "";
-          return `${ex.targets.length}x${dist}${time}${rest}`;
+          const count = evenRounds ? `${rounds.length}x ${rounds[0].length}x` : `${ex.targets.length}x`;
+          return `${count}${dist}${time}${rest}`;
         }
         const list = ex.targets.map((t) => (t.targetDistance ? `${t.targetDistance}m` : "?")).join("-");
         const rest = first.restNote ? `, ${first.restNote}` : "";
@@ -103,7 +127,8 @@ function buildContentFromExercises(exercises) {
       if (allSame) {
         const weight = first.targetWeight ? ` @ ${first.targetWeight}kg` : "";
         const rest = first.restNote ? `, ${first.restNote}` : "";
-        return `${ex.name} ${ex.targets.length}x${first.targetReps || "?"}${weight}${rest}`;
+        const count = evenRounds ? `${rounds.length}x ${rounds[0].length}x` : `${ex.targets.length}x`;
+        return `${ex.name} ${count}${first.targetReps || "?"}${weight}${rest}`;
       }
       const list = ex.targets.map((t) => `${t.targetReps ?? "?"}x${t.targetWeight ?? "?"}kg`).join(", ");
       return `${ex.name}: ${list}`;
@@ -188,6 +213,7 @@ function SessionsManager() {
         defaultIntensity: "",
         targets: (targetsByExercise[ex.id] || []).map((t) => ({
           tempId: t.id,
+          roundNumber: t.round_number || 1,
           targetDistance: t.target_distance ?? "",
           targetTime: t.target_time ?? "",
           intensityPct: t.intensity_pct ?? "",
@@ -215,6 +241,7 @@ function SessionsManager() {
         name: ex.name.trim(),
         kind: ex.kind,
         targets: ex.targets.map((t) => ({
+          round_number: t.roundNumber || 1,
           target_distance: ex.kind === "sprint" && t.targetDistance !== "" ? Number(t.targetDistance) : null,
           target_time: ex.kind === "sprint" && t.targetTime !== "" ? Number(t.targetTime) : null,
           intensity_pct: ex.kind === "sprint" && t.intensityPct !== "" ? Number(t.intensityPct) : null,

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import PinGate from "@/components/PinGate";
 import InitialsLock from "@/components/InitialsLock";
 import ScalePicker from "@/components/ScalePicker";
@@ -25,6 +25,7 @@ import {
   fetchExerciseLogs,
   upsertExerciseLog,
   addAdHocExerciseResult,
+  addSessionExerciseTarget,
   createSession,
   updateSession,
   deleteSession,
@@ -59,32 +60,21 @@ function logKey(exerciseId, setNumber) {
   return `${exerciseId}_${setNumber}`;
 }
 
-// Groepeert de doelwaarden van een oefening in kolommen (per afstand bij sprint, per
-// reps bij kracht) met één rij per "ronde" - zo wordt een ladder (50-60-70-90m, 2 ronden)
-// een compacte tabel i.p.v. een lange lijst van losse regels. Bij gewone rechte sets
-// (steeds dezelfde afstand/reps) levert dit gewoon één kolom met meerdere rijen op.
-function buildTargetGrid(ex, exTargets) {
-  const columns = [];
-  const byColumn = new Map();
-  exTargets.forEach((t) => {
-    const key = ex.kind === "sprint" ? t.target_distance ?? "?" : t.target_reps ?? "?";
-    if (!byColumn.has(key)) {
-      byColumn.set(key, []);
-      columns.push(key);
+// Groepeert de doelwaarden van een oefening per serie (round_number), in de volgorde
+// waarin ze voorkomen - zo wordt "2x 3x70m" getoond als serie 1 (3 rijen) en serie 2
+// (3 rijen), i.p.v. alle 6 rijen zonder onderscheid op een hoop.
+function groupTargetsByRound(targets) {
+  const order = [];
+  const groups = new Map();
+  targets.forEach((t) => {
+    const round = t.round_number || 1;
+    if (!groups.has(round)) {
+      groups.set(round, []);
+      order.push(round);
     }
-    byColumn.get(key).push(t);
+    groups.get(round).push(t);
   });
-  const rounds = columns.reduce((max, key) => Math.max(max, byColumn.get(key).length), 0);
-  return { columns, byColumn, rounds };
-}
-
-function columnHeaderLabel(ex, key, sample) {
-  const parts = [ex.kind === "sprint" ? `${key}m` : `${key} reps`];
-  if (ex.kind === "sprint" && sample?.target_time != null) parts.push(`doel ${sample.target_time}s`);
-  if (ex.kind === "sprint" && sample?.intensity_pct != null) parts.push(`${sample.intensity_pct}%`);
-  if (ex.kind === "strength" && sample?.target_weight != null) parts.push(`${sample.target_weight}kg`);
-  if (sample?.rest_note) parts.push(sample.rest_note);
-  return parts;
+  return order.map((round) => ({ round, rows: groups.get(round) }));
 }
 
 function AddOwnSession({ initials, onCreated }) {
@@ -497,9 +487,11 @@ function RpeFormContent() {
 
   const [openSessionId, setOpenSessionId] = useState(null);
   const [rpeValue, setRpeValue] = useState(null);
+  const [noteValue, setNoteValue] = useState("");
   const [logInputs, setLogInputs] = useState({});
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
+  const [addingRowFor, setAddingRowFor] = useState(null);
 
   const [editingSessionId, setEditingSessionId] = useState(null);
   const [sessionToDelete, setSessionToDelete] = useState(null);
@@ -592,6 +584,7 @@ function RpeFormContent() {
     setOpenSessionId(session.id);
     const entry = rpeBySession.get(session.id);
     setRpeValue(entry ? entry.rpe : null);
+    setNoteValue(entry?.athlete_note || "");
     setSaveError("");
 
     const sessionExercises = exercisesBySession.get(session.id) || [];
@@ -632,6 +625,43 @@ function RpeFormContent() {
     }));
   }
 
+  // Voegt een losse extra herhaling/set toe aan een bestaande oefening (bv. een atleet
+  // die er ongepland nog eentje bij heeft gedaan) - komt in dezelfde serie als de
+  // laatste rij terecht, met dezelfde afstand/reps als startpunt.
+  async function handleAddRow(ex) {
+    const exTargets = targetsByExercise.get(ex.id) || [];
+    const last = exTargets[exTargets.length - 1];
+    const nextPosition = exTargets.reduce((max, t) => Math.max(max, t.position), 0) + 1;
+    setAddingRowFor(ex.id);
+    setSaveError("");
+    try {
+      const newTarget = await addSessionExerciseTarget(ex.id, {
+        position: nextPosition,
+        round_number: last?.round_number || 1,
+        sets: exTargets.length + 1,
+        target_distance: ex.kind === "sprint" ? last?.target_distance ?? null : null,
+        target_time: ex.kind === "sprint" ? last?.target_time ?? null : null,
+        intensity_pct: ex.kind === "sprint" ? last?.intensity_pct ?? null : null,
+        target_reps: ex.kind === "strength" ? last?.target_reps ?? null : null,
+        target_weight: ex.kind === "strength" ? last?.target_weight ?? null : null,
+        rest_note: last?.rest_note ?? null,
+      });
+      setTargets((prev) => [...prev, newTarget]);
+      setLogInputs((prev) => ({
+        ...prev,
+        [logKey(ex.id, newTarget.position)]: {
+          value_time: "",
+          value_weight: "",
+          reps_completed: newTarget.target_reps || "",
+        },
+      }));
+    } catch (err) {
+      setSaveError("Regel toevoegen mislukt: " + err.message);
+    } finally {
+      setAddingRowFor(null);
+    }
+  }
+
   function handleSessionSaved(updatedSession) {
     setSessions((prev) => prev.map((s) => (s.id === updatedSession.id ? updatedSession : s)));
     setEditingSessionId(null);
@@ -664,9 +694,15 @@ function RpeFormContent() {
     try {
       const entry = rpeBySession.get(session.id);
       if (entry) {
-        await updateRpeEntry(entry.id, rpeValue);
+        await updateRpeEntry(entry.id, rpeValue, noteValue);
       } else {
-        await createRpeEntry({ initials, date: session.date, rpe: rpeValue, session_id: session.id });
+        await createRpeEntry({
+          initials,
+          date: session.date,
+          rpe: rpeValue,
+          session_id: session.id,
+          athlete_note: noteValue,
+        });
       }
 
       const sessionExercises = exercisesBySession.get(session.id) || [];
@@ -801,84 +837,126 @@ function RpeFormContent() {
                           </>
                         )}
 
+                        {session.content && (
+                          <div className="rounded-lg bg-bg/50 p-3">
+                            <p className="mb-1 text-xs text-subtext">Trainingsinhoud</p>
+                            <p className="whitespace-pre-wrap text-sm text-fg">{session.content}</p>
+                          </div>
+                        )}
+
                         {sessionExercises.map((ex) => {
                           const exTargets = targetsByExercise.get(ex.id) || [];
-                          const { columns, byColumn, rounds } = buildTargetGrid(ex, exTargets);
+                          const groups = groupTargetsByRound(exTargets);
+                          const colSpan = ex.kind === "sprint" ? 4 : 5;
                           return (
                             <div key={ex.id} className="space-y-2">
                               <p className="text-sm font-medium text-fg">{ex.name}</p>
                               <div className="overflow-x-auto">
-                                <table className="text-xs">
+                                <table className="w-full text-left text-sm">
                                   <thead>
-                                    <tr>
-                                      <th className="w-10" />
-                                      {columns.map((col) => {
-                                        const parts = columnHeaderLabel(ex, col, byColumn.get(col)[0]);
-                                        return (
-                                          <th key={col} className="px-1 pb-1 text-left align-bottom">
-                                            <div className="font-semibold text-fg">{parts[0]}</div>
-                                            {parts.slice(1).map((p, i) => (
-                                              <div key={i} className="font-normal text-subtext">
-                                                {p}
-                                              </div>
-                                            ))}
-                                          </th>
-                                        );
-                                      })}
+                                    <tr className="text-xs text-subtext">
+                                      <th className="w-6"></th>
+                                      {ex.kind === "sprint" ? (
+                                        <>
+                                          <th className="px-1 pb-1">Afstand</th>
+                                          <th className="px-1 pb-1">Richttijd</th>
+                                          <th className="px-1 pb-1">Gelopen tijd</th>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <th className="px-1 pb-1">Reps</th>
+                                          <th className="px-1 pb-1">Richtgewicht</th>
+                                          <th className="px-1 pb-1">Gewicht</th>
+                                          <th className="px-1 pb-1">Reps gehaald</th>
+                                        </>
+                                      )}
                                     </tr>
                                   </thead>
                                   <tbody>
-                                    {Array.from({ length: rounds }, (_, roundIndex) => (
-                                      <tr key={roundIndex}>
-                                        <td className="pr-2 py-1 text-subtext">R{roundIndex + 1}</td>
-                                        {columns.map((col) => {
-                                          const t = byColumn.get(col)[roundIndex];
-                                          if (!t) return <td key={col} />;
+                                    {groups.map(({ round, rows }) => (
+                                      <Fragment key={round}>
+                                        {groups.length > 1 && (
+                                          <tr>
+                                            <td colSpan={colSpan} className="pb-1 pt-2 text-xs font-semibold text-lime">
+                                              Serie {round}
+                                              {rows[0]?.rest_note ? ` (${rows[0].rest_note})` : ""}
+                                            </td>
+                                          </tr>
+                                        )}
+                                        {rows.map((t, i) => {
                                           const input = logInputs[logKey(ex.id, t.position)] || {};
                                           return (
-                                            <td key={col} className="px-1 py-1">
+                                            <tr key={t.id}>
+                                              <td className="pr-1 py-1 text-xs text-subtext">{i + 1}</td>
                                               {ex.kind === "sprint" ? (
-                                                <input
-                                                  type="number"
-                                                  step="0.01"
-                                                  placeholder="s"
-                                                  value={input.value_time}
-                                                  onChange={(e) =>
-                                                    updateLogInput(ex.id, t.position, "value_time", e.target.value)
-                                                  }
-                                                  className="w-16 rounded-lg border border-white/10 bg-bg px-1.5 py-1 text-xs text-fg outline-none focus:border-lime"
-                                                />
+                                                <>
+                                                  <td className="px-1 py-1 text-sm text-fg">
+                                                    {t.target_distance != null ? `${t.target_distance}m` : "—"}
+                                                  </td>
+                                                  <td className="px-1 py-1 text-sm text-subtext">
+                                                    {t.target_time != null ? `${t.target_time}s` : "—"}
+                                                    {t.intensity_pct != null ? ` (${t.intensity_pct}%)` : ""}
+                                                  </td>
+                                                  <td className="px-1 py-1">
+                                                    <input
+                                                      type="number"
+                                                      step="0.01"
+                                                      placeholder="s"
+                                                      value={input.value_time}
+                                                      onChange={(e) =>
+                                                        updateLogInput(ex.id, t.position, "value_time", e.target.value)
+                                                      }
+                                                      className="w-20 rounded-lg border border-white/10 bg-bg px-2 py-1 text-sm text-fg outline-none focus:border-lime"
+                                                    />
+                                                  </td>
+                                                </>
                                               ) : (
-                                                <div className="flex flex-col gap-1">
-                                                  <input
-                                                    type="number"
-                                                    step="0.5"
-                                                    placeholder="kg"
-                                                    value={input.value_weight}
-                                                    onChange={(e) =>
-                                                      updateLogInput(ex.id, t.position, "value_weight", e.target.value)
-                                                    }
-                                                    className="w-16 rounded-lg border border-white/10 bg-bg px-1.5 py-1 text-xs text-fg outline-none focus:border-lime"
-                                                  />
-                                                  <input
-                                                    type="number"
-                                                    placeholder="reps"
-                                                    value={input.reps_completed}
-                                                    onChange={(e) =>
-                                                      updateLogInput(ex.id, t.position, "reps_completed", e.target.value)
-                                                    }
-                                                    className="w-16 rounded-lg border border-white/10 bg-bg px-1.5 py-1 text-xs text-fg outline-none focus:border-lime"
-                                                  />
-                                                </div>
+                                                <>
+                                                  <td className="px-1 py-1 text-sm text-fg">{t.target_reps ?? "—"}</td>
+                                                  <td className="px-1 py-1 text-sm text-subtext">
+                                                    {t.target_weight != null ? `${t.target_weight}kg` : "—"}
+                                                  </td>
+                                                  <td className="px-1 py-1">
+                                                    <input
+                                                      type="number"
+                                                      step="0.5"
+                                                      placeholder="kg"
+                                                      value={input.value_weight}
+                                                      onChange={(e) =>
+                                                        updateLogInput(ex.id, t.position, "value_weight", e.target.value)
+                                                      }
+                                                      className="w-16 rounded-lg border border-white/10 bg-bg px-2 py-1 text-sm text-fg outline-none focus:border-lime"
+                                                    />
+                                                  </td>
+                                                  <td className="px-1 py-1">
+                                                    <input
+                                                      type="number"
+                                                      placeholder="reps"
+                                                      value={input.reps_completed}
+                                                      onChange={(e) =>
+                                                        updateLogInput(ex.id, t.position, "reps_completed", e.target.value)
+                                                      }
+                                                      className="w-16 rounded-lg border border-white/10 bg-bg px-2 py-1 text-sm text-fg outline-none focus:border-lime"
+                                                    />
+                                                  </td>
+                                                </>
                                               )}
-                                            </td>
+                                            </tr>
                                           );
                                         })}
-                                      </tr>
+                                      </Fragment>
                                     ))}
                                   </tbody>
                                 </table>
                               </div>
+                              <button
+                                type="button"
+                                onClick={() => handleAddRow(ex)}
+                                disabled={addingRowFor === ex.id}
+                                className="text-xs text-lime underline disabled:opacity-60"
+                              >
+                                {addingRowFor === ex.id ? "Bezig..." : "+ herhaling toevoegen"}
+                              </button>
                             </div>
                           );
                         })}
@@ -902,6 +980,18 @@ function RpeFormContent() {
                             value={rpeValue}
                             onChange={setRpeValue}
                             direction="col"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="mb-2 block text-sm text-subtext">
+                            Notities (optioneel - bv. "maar 1x 3x70 gedaan i.p.v. 2x")
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={noteValue}
+                            onChange={(e) => setNoteValue(e.target.value)}
+                            className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-lime"
                           />
                         </div>
 

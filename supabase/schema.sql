@@ -179,6 +179,18 @@ where not exists (
 );
 
 -- ============================================================
+-- Migratie: series/ronde-nummer per doelwaarde + notitieveld bij RPE
+-- ============================================================
+-- round_number groepeert rijen in een oefening tot series (bv. "2x 3x70m" = 2 series
+-- van 3 rijen) - puur voor weergave (een visuele knip tussen series), telt niet mee in
+-- enige berekening. Default 1 zodat bestaande data gewoon als "1 serie" wordt getoond.
+alter table session_exercise_targets add column if not exists round_number integer not null default 1;
+
+-- athlete_note: vrij notitieveld per RPE-invulling (bv. "maar 1x 3x70 gedaan i.p.v. 2x"),
+-- los van de sessie-inhoud die de coach vooraf invult.
+alter table rpe_entries add column if not exists athlete_note text;
+
+-- ============================================================
 -- Indexen
 -- ============================================================
 create index if not exists idx_rpe_initials on rpe_entries(initials);
