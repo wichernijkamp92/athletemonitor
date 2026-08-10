@@ -24,7 +24,7 @@ import {
   fetchSessionExerciseTargets,
   fetchExerciseLogs,
   upsertExerciseLog,
-  addAdHocExerciseResult,
+  addAdHocExercise,
   addSessionExerciseTarget,
   createSession,
   updateSession,
@@ -330,53 +330,101 @@ function EditOwnSession({ session, onSaved, onCancel }) {
   );
 }
 
+let adHocRowTempId = 1;
+function newAdHocRow(overrides = {}) {
+  return { tempId: adHocRowTempId++, roundNumber: 1, distance: "", time: "", reps: "", weight: "", repsCompleted: "", ...overrides };
+}
+
+// Groepeert de rijen op serienummer, in volgorde van voorkomen - zelfde patroon als bij
+// het plannen (coach) en bij bestaande oefeningen, zodat "+ herhaling" / "+ set" ook hier
+// een zichtbare knip tussen series geeft.
+function groupAdHocRows(rows) {
+  const order = [];
+  const groups = new Map();
+  rows.forEach((r) => {
+    if (!groups.has(r.roundNumber)) {
+      groups.set(r.roundNumber, []);
+      order.push(r.roundNumber);
+    }
+    groups.get(r.roundNumber).push(r);
+  });
+  return order.map((round) => ({ round, rows: groups.get(round) }));
+}
+
 function AddAdHocResult({ sessionId, initials, existingCount, onAdded }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [kind, setKind] = useState("sprint");
-  const [distance, setDistance] = useState("");
-  const [time, setTime] = useState("");
-  const [reps, setReps] = useState("");
-  const [weight, setWeight] = useState("");
+  const [rows, setRows] = useState([newAdHocRow()]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+
+  function updateRow(tempId, field, value) {
+    setRows((prev) => prev.map((r) => (r.tempId === tempId ? { ...r, [field]: value } : r)));
+  }
+
+  function removeRow(tempId) {
+    setRows((prev) => (prev.length > 1 ? prev.filter((r) => r.tempId !== tempId) : prev));
+  }
+
+  // "+ herhaling": nog een keer hetzelfde in dezelfde serie (kopieert de afstand/reps).
+  function addRep() {
+    const last = rows[rows.length - 1];
+    setRows((prev) => [
+      ...prev,
+      newAdHocRow({ roundNumber: last.roundNumber, distance: last.distance, reps: last.reps, weight: last.weight }),
+    ]);
+  }
+
+  // "+ set": nieuwe serie - afstand/reps staan weer los, want die zijn vaak anders.
+  function addSet() {
+    const maxRound = rows.reduce((max, r) => Math.max(max, r.roundNumber), 0);
+    setRows((prev) => [...prev, newAdHocRow({ roundNumber: maxRound + 1 })]);
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
     e.stopPropagation();
     setError("");
 
-    if (!name.trim()) {
-      setError("Vul een naam in.");
+    if (kind === "strength" && !name.trim()) {
+      setError("Vul een naam in (bv. Squat).");
       return;
     }
-    if (kind === "sprint" && time === "") {
-      setError("Vul een tijd in.");
+
+    const filledRows = rows.filter((r) => (kind === "sprint" ? r.time !== "" : r.weight !== ""));
+    if (filledRows.length === 0) {
+      setError(kind === "sprint" ? "Vul minstens één tijd in." : "Vul minstens één gewicht in.");
       return;
     }
-    if (kind === "strength" && weight === "") {
-      setError("Vul een gewicht in.");
+    if (kind === "sprint" && filledRows.some((r) => r.distance === "")) {
+      setError("Vul bij elke ingevulde tijd ook de afstand in.");
+      return;
+    }
+    if (kind === "strength" && filledRows.some((r) => r.reps === "")) {
+      setError("Vul bij elk ingevuld gewicht ook de reps in.");
       return;
     }
 
     setSaving(true);
     try {
-      const result = await addAdHocExerciseResult({
+      const result = await addAdHocExercise({
         sessionId,
         initials,
-        name: name.trim(),
+        name: kind === "sprint" ? name.trim() || "Sprint" : name.trim(),
         kind,
         position: existingCount,
-        distance: distance !== "" ? Number(distance) : null,
-        time: time !== "" ? Number(time) : null,
-        reps: reps !== "" ? Number(reps) : null,
-        weight: weight !== "" ? Number(weight) : null,
+        rows: filledRows.map((r) => ({
+          round_number: r.roundNumber,
+          distance: r.distance !== "" ? Number(r.distance) : null,
+          time: r.time !== "" ? Number(r.time) : null,
+          reps: r.reps !== "" ? Number(r.reps) : null,
+          weight: r.weight !== "" ? Number(r.weight) : null,
+          reps_completed: r.repsCompleted !== "" ? Number(r.repsCompleted) : r.reps !== "" ? Number(r.reps) : null,
+        })),
       });
       setName("");
-      setDistance("");
-      setTime("");
-      setReps("");
-      setWeight("");
+      setRows([newAdHocRow()]);
       setOpen(false);
       onAdded(result);
     } catch (err) {
@@ -401,54 +449,132 @@ function AddAdHocResult({ sessionId, initials, existingCount, onAdded }) {
     );
   }
 
+  const groups = groupAdHocRows(rows);
+
   return (
     <div onClick={(e) => e.stopPropagation()} className="space-y-2 rounded-lg border border-white/10 p-3">
-      <input
-        type="text"
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        placeholder="bv. Squat of 60m"
-        className="w-full rounded-lg border border-white/10 bg-bg px-2 py-1.5 text-sm text-fg outline-none focus:border-lime"
-      />
       <ButtonGroup options={KIND_OPTIONS} value={kind} onChange={setKind} columns={2} />
-      {kind === "sprint" ? (
-        <div className="grid grid-cols-2 gap-2">
-          <input
-            type="number"
-            step="0.1"
-            value={distance}
-            onChange={(e) => setDistance(e.target.value)}
-            placeholder="afstand (m)"
-            className="w-full rounded-lg border border-white/10 bg-bg px-2 py-1.5 text-sm text-fg outline-none focus:border-lime"
-          />
-          <input
-            type="number"
-            step="0.01"
-            value={time}
-            onChange={(e) => setTime(e.target.value)}
-            placeholder="tijd (s)"
-            className="w-full rounded-lg border border-white/10 bg-bg px-2 py-1.5 text-sm text-fg outline-none focus:border-lime"
-          />
-        </div>
-      ) : (
-        <div className="grid grid-cols-2 gap-2">
-          <input
-            type="number"
-            value={reps}
-            onChange={(e) => setReps(e.target.value)}
-            placeholder="reps"
-            className="w-full rounded-lg border border-white/10 bg-bg px-2 py-1.5 text-sm text-fg outline-none focus:border-lime"
-          />
-          <input
-            type="number"
-            step="0.5"
-            value={weight}
-            onChange={(e) => setWeight(e.target.value)}
-            placeholder="kg"
-            className="w-full rounded-lg border border-white/10 bg-bg px-2 py-1.5 text-sm text-fg outline-none focus:border-lime"
-          />
-        </div>
+
+      {kind === "strength" && (
+        <input
+          type="text"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="bv. Squat"
+          className="w-full rounded-lg border border-white/10 bg-bg px-2 py-1.5 text-sm text-fg outline-none focus:border-lime"
+        />
       )}
+
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-sm">
+          <thead>
+            <tr className="text-xs text-subtext">
+              <th className="w-6"></th>
+              {kind === "sprint" ? (
+                <>
+                  <th className="px-1 pb-1">Afstand (m)</th>
+                  <th className="px-1 pb-1">Tijd (s)</th>
+                </>
+              ) : (
+                <>
+                  <th className="px-1 pb-1">Reps</th>
+                  <th className="px-1 pb-1">Gewicht (kg)</th>
+                </>
+              )}
+              <th className="w-6"></th>
+            </tr>
+          </thead>
+          <tbody>
+            {groups.map(({ round, rows: groupRows }) => (
+              <Fragment key={round}>
+                {groups.length > 1 && (
+                  <tr>
+                    <td colSpan={4} className="pb-1 pt-2 text-xs font-semibold text-lime">
+                      Set {round}
+                    </td>
+                  </tr>
+                )}
+                {groupRows.map((r, i) => (
+                  <tr key={r.tempId}>
+                    <td className="pr-1 py-1 text-xs text-subtext">{i + 1}</td>
+                    {kind === "sprint" ? (
+                      <>
+                        <td className="px-1 py-1">
+                          <input
+                            type="number"
+                            step="0.1"
+                            value={r.distance}
+                            onChange={(e) => updateRow(r.tempId, "distance", e.target.value)}
+                            className="w-20 rounded-lg border border-white/10 bg-bg px-2 py-1 text-sm text-fg outline-none focus:border-lime"
+                          />
+                        </td>
+                        <td className="px-1 py-1">
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={r.time}
+                            onChange={(e) => updateRow(r.tempId, "time", e.target.value)}
+                            className="w-20 rounded-lg border border-white/10 bg-bg px-2 py-1 text-sm text-fg outline-none focus:border-lime"
+                          />
+                        </td>
+                      </>
+                    ) : (
+                      <>
+                        <td className="px-1 py-1">
+                          <input
+                            type="number"
+                            value={r.reps}
+                            onChange={(e) => updateRow(r.tempId, "reps", e.target.value)}
+                            className="w-16 rounded-lg border border-white/10 bg-bg px-2 py-1 text-sm text-fg outline-none focus:border-lime"
+                          />
+                        </td>
+                        <td className="px-1 py-1">
+                          <input
+                            type="number"
+                            step="0.5"
+                            value={r.weight}
+                            onChange={(e) => updateRow(r.tempId, "weight", e.target.value)}
+                            className="w-16 rounded-lg border border-white/10 bg-bg px-2 py-1 text-sm text-fg outline-none focus:border-lime"
+                          />
+                        </td>
+                      </>
+                    )}
+                    <td className="py-1 text-center">
+                      {rows.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => removeRow(r.tempId)}
+                          className="text-xs text-red-300 underline"
+                        >
+                          x
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </Fragment>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={addRep}
+          className="flex-1 rounded-lg border border-dashed border-white/20 py-1.5 text-xs text-subtext hover:border-lime/50 hover:text-lime"
+        >
+          + herhaling
+        </button>
+        <button
+          type="button"
+          onClick={addSet}
+          className="flex-1 rounded-lg border border-dashed border-white/20 py-1.5 text-xs text-subtext hover:border-lime/50 hover:text-lime"
+        >
+          + set
+        </button>
+      </div>
+
       {error && <p className="rounded-lg bg-red-500/10 px-2 py-1 text-xs text-red-300">{error}</p>}
       <div className="flex gap-2">
         <button
@@ -611,18 +737,21 @@ function RpeFormContent() {
   // Voegt een ad-hoc gelogd resultaat direct toe aan de lokale state (geen volledige
   // herlaad-cyclus), zodat eventuele nog niet opgeslagen invoer elders in het paneel
   // niet verloren gaat.
-  function handleAdHocAdded({ exercise, target, log }) {
+  function handleAdHocAdded({ exercise, targets: newTargets, logs: newLogs }) {
     setExercises((prev) => [...prev, exercise]);
-    setTargets((prev) => [...prev, target]);
-    setLogs((prev) => [...prev, log]);
-    setLogInputs((prev) => ({
-      ...prev,
-      [logKey(exercise.id, target.position)]: {
-        value_time: log.value_time ?? "",
-        value_weight: log.value_weight ?? "",
-        reps_completed: log.reps_completed ?? "",
-      },
-    }));
+    setTargets((prev) => [...prev, ...newTargets]);
+    setLogs((prev) => [...prev, ...newLogs]);
+    setLogInputs((prev) => {
+      const next = { ...prev };
+      newLogs.forEach((log) => {
+        next[logKey(exercise.id, log.set_number)] = {
+          value_time: log.value_time ?? "",
+          value_weight: log.value_weight ?? "",
+          reps_completed: log.reps_completed ?? "",
+        };
+      });
+      return next;
+    });
   }
 
   // Voegt een losse extra herhaling/set toe aan een bestaande oefening (bv. een atleet
