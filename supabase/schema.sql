@@ -191,6 +191,38 @@ alter table session_exercise_targets add column if not exists round_number integ
 alter table rpe_entries add column if not exists athlete_note text;
 
 -- ============================================================
+-- Migratie: slaapuren bij welzijn
+-- ============================================================
+-- sleep_hours: door de atleet zelf ingevulde geschatte uren slaap, via een schuifbalk van
+-- 5 t/m 10 uur in stappen van 0,5u. 5 = "5u of minder", 10 = "10u of meer" (open uiteinden
+-- in de UI, opgeslagen als het grensgetal). Los van soreness/stress/fatigue omdat het geen
+-- 1-5 score is maar een geschat aantal uren.
+alter table wellness_entries add column if not exists sleep_hours numeric;
+
+-- ============================================================
+-- Migratie: aanwezigheid per sessie/atleet
+-- ============================================================
+-- Sommige atleten doen een geplande sessie niet (ziekte, blessure, planningswijziging).
+-- Een expliciet "niet gedaan"-vinkje maakt onderscheid tussen "nog niet ingevuld" en
+-- "bewust overgeslagen" - er wordt alleen een rij aangemaakt als een atleet een sessie
+-- actief als niet-gedaan markeert. Geen rij betekent gewoon "onbekend/normaal", zoals nu.
+create table if not exists session_attendance (
+  id uuid primary key default gen_random_uuid(),
+  session_id uuid not null references sessions(id) on delete cascade,
+  initials text not null,
+  attended boolean not null default false,
+  created_at timestamptz not null default now(),
+  unique (session_id, initials)
+);
+
+alter table session_attendance enable row level security;
+drop policy if exists "session_attendance_all" on session_attendance;
+create policy "session_attendance_all" on session_attendance for all using (true) with check (true);
+
+create index if not exists idx_session_attendance_initials on session_attendance(initials);
+create index if not exists idx_session_attendance_session on session_attendance(session_id);
+
+-- ============================================================
 -- Indexen
 -- ============================================================
 create index if not exists idx_rpe_initials on rpe_entries(initials);

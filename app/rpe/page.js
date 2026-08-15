@@ -30,6 +30,9 @@ import {
   updateSession,
   deleteSession,
   deleteRpeEntry,
+  fetchSessionAttendanceByInitials,
+  markSessionNotAttended,
+  clearSessionAttendance,
 } from "@/lib/api";
 import { todayStr, addDays, formatDateNL } from "@/lib/date";
 
@@ -608,6 +611,7 @@ function RpeFormContent() {
   const [exercises, setExercises] = useState([]);
   const [targets, setTargets] = useState([]);
   const [logs, setLogs] = useState([]);
+  const [attendance, setAttendance] = useState([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
@@ -615,6 +619,7 @@ function RpeFormContent() {
   const [openSessionId, setOpenSessionId] = useState(null);
   const [rpeValue, setRpeValue] = useState(null);
   const [noteValue, setNoteValue] = useState("");
+  const [notAttended, setNotAttended] = useState(false);
   const [logInputs, setLogInputs] = useState({});
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
@@ -635,6 +640,7 @@ function RpeFormContent() {
       setExercises([]);
       setTargets([]);
       setLogs([]);
+      setAttendance([]);
       return;
     }
     let cancelled = false;
@@ -643,11 +649,13 @@ function RpeFormContent() {
       setLoading(true);
       setLoadError("");
       try {
-        const [sessionsData, rpeData] = await Promise.all([
+        const [sessionsData, rpeData, attendanceData] = await Promise.all([
           fetchSessionsInRange(addDays(todayStr(), -OVERVIEW_DAYS_BACK), todayStr()),
           fetchRpeEntriesByInitials(initials),
+          fetchSessionAttendanceByInitials(initials),
         ]);
         if (cancelled) return;
+        setAttendance(attendanceData);
         const visible = sessionsData.filter((s) => s.created_by !== "athlete" || s.owner_initials === initials);
         setSessions(visible);
         setRpeEntries(rpeData);
@@ -682,6 +690,12 @@ function RpeFormContent() {
     return map;
   }, [rpeEntries]);
 
+  const attendanceBySession = useMemo(() => {
+    const map = new Map();
+    attendance.forEach((a) => map.set(a.session_id, a));
+    return map;
+  }, [attendance]);
+
   const exercisesBySession = useMemo(() => {
     const map = new Map();
     exercises.forEach((ex) => {
@@ -715,6 +729,7 @@ function RpeFormContent() {
     const entry = rpeBySession.get(session.id);
     setRpeValue(entry ? entry.rpe : null);
     setNoteValue(entry?.athlete_note || "");
+    setNotAttended(attendanceBySession.has(session.id));
     setSaveError("");
 
     const sessionExercises = exercisesBySession.get(session.id) || [];
@@ -836,6 +851,21 @@ function RpeFormContent() {
   }
 
   async function handleSave(session) {
+    if (notAttended) {
+      setSaving(true);
+      setSaveError("");
+      try {
+        await markSessionNotAttended(session.id, initials);
+        setOpenSessionId(null);
+        setRefreshTick((t) => t + 1);
+      } catch (err) {
+        setSaveError("Opslaan mislukt: " + err.message);
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
     if (!rpeValue) {
       setSaveError("Kies een RPE-waarde.");
       return;
@@ -843,6 +873,9 @@ function RpeFormContent() {
     setSaving(true);
     setSaveError("");
     try {
+      if (attendanceBySession.has(session.id)) {
+        await clearSessionAttendance(session.id, initials);
+      }
       const entry = rpeBySession.get(session.id);
       if (entry) {
         await updateRpeEntry(entry.id, rpeValue, noteValue);
@@ -918,6 +951,7 @@ function RpeFormContent() {
               {sessions.map((session) => {
                 const entry = rpeBySession.get(session.id);
                 const done = !!entry;
+                const skipped = attendanceBySession.has(session.id);
                 const open = openSessionId === session.id;
                 const sessionExercises = exercisesBySession.get(session.id) || [];
 
@@ -927,7 +961,11 @@ function RpeFormContent() {
                       type="button"
                       onClick={() => openSession(session)}
                       className={`w-full rounded-lg border px-4 py-3 text-left transition-colors ${
-                        done ? "border-green-500/40 bg-green-500/10" : "border-red-500/40 bg-red-500/10"
+                        done
+                          ? "border-green-500/40 bg-green-500/10"
+                          : skipped
+                          ? "border-white/10 bg-white/5"
+                          : "border-red-500/40 bg-red-500/10"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-3">
@@ -944,8 +982,12 @@ function RpeFormContent() {
                             {sessionExercises.length > 0 ? ` - ${sessionExercises.length} oefening(en)` : ""}
                           </p>
                         </div>
-                        <span className={`shrink-0 text-xs font-semibold ${done ? "text-green-300" : "text-red-300"}`}>
-                          {done ? `Ingevuld (RPE ${entry.rpe})` : "Nog invullen"}
+                        <span
+                          className={`shrink-0 text-xs font-semibold ${
+                            done ? "text-green-300" : skipped ? "text-subtext" : "text-red-300"
+                          }`}
+                        >
+                          {done ? `Ingevuld (RPE ${entry.rpe})` : skipped ? "Niet gedaan" : "Nog invullen"}
                         </span>
                       </div>
                     </button>
@@ -995,7 +1037,17 @@ function RpeFormContent() {
                           </div>
                         )}
 
-                        {sessionExercises.map((ex) => {
+                        <label className="flex items-center gap-2 text-sm text-fg">
+                          <input
+                            type="checkbox"
+                            checked={notAttended}
+                            onChange={(e) => setNotAttended(e.target.checked)}
+                            className="h-4 w-4 accent-lime"
+                          />
+                          Ik heb deze sessie niet gedaan
+                        </label>
+
+                        {!notAttended && sessionExercises.map((ex) => {
                           const exTargets = targetsByExercise.get(ex.id) || [];
                           const groups = groupTargetsByRound(exTargets);
                           const colSpan = ex.kind === "sprint" ? 4 : 5;
@@ -1112,39 +1164,45 @@ function RpeFormContent() {
                           );
                         })}
 
-                        <AddAdHocResult
-                          sessionId={session.id}
-                          initials={initials}
-                          existingCount={sessionExercises.length}
-                          onAdded={handleAdHocAdded}
-                        />
-
-                        <div>
-                          <p className="mb-2 text-sm text-subtext">RPE</p>
-                          <ScalePicker
-                            values={RPE_VALUES}
-                            labels={RPE_LABELS}
-                            min={1}
-                            max={10}
-                            colorFrom={RPE_COLOR_RANGE.from}
-                            colorTo={RPE_COLOR_RANGE.to}
-                            value={rpeValue}
-                            onChange={setRpeValue}
-                            direction="col"
+                        {!notAttended && (
+                          <AddAdHocResult
+                            sessionId={session.id}
+                            initials={initials}
+                            existingCount={sessionExercises.length}
+                            onAdded={handleAdHocAdded}
                           />
-                        </div>
+                        )}
 
-                        <div>
-                          <label className="mb-2 block text-sm text-subtext">
-                            Notities (optioneel - bv. "maar 1x 3x70 gedaan i.p.v. 2x")
-                          </label>
-                          <textarea
-                            rows={2}
-                            value={noteValue}
-                            onChange={(e) => setNoteValue(e.target.value)}
-                            className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-lime"
-                          />
-                        </div>
+                        {!notAttended && (
+                          <div>
+                            <p className="mb-2 text-sm text-subtext">RPE</p>
+                            <ScalePicker
+                              values={RPE_VALUES}
+                              labels={RPE_LABELS}
+                              min={1}
+                              max={10}
+                              colorFrom={RPE_COLOR_RANGE.from}
+                              colorTo={RPE_COLOR_RANGE.to}
+                              value={rpeValue}
+                              onChange={setRpeValue}
+                              direction="col"
+                            />
+                          </div>
+                        )}
+
+                        {!notAttended && (
+                          <div>
+                            <label className="mb-2 block text-sm text-subtext">
+                              Notities (optioneel - bv. "maar 1x 3x70 gedaan i.p.v. 2x")
+                            </label>
+                            <textarea
+                              rows={2}
+                              value={noteValue}
+                              onChange={(e) => setNoteValue(e.target.value)}
+                              className="w-full rounded-lg border border-white/10 bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-lime"
+                            />
+                          </div>
+                        )}
 
                         {saveError && (
                           <p className="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-300">{saveError}</p>
@@ -1156,9 +1214,9 @@ function RpeFormContent() {
                             disabled={saving}
                             className="flex-1 rounded-lg bg-lime py-2 font-semibold text-bg disabled:opacity-60"
                           >
-                            {saving ? "Bezig..." : done ? "Wijzigingen opslaan" : "Opslaan"}
+                            {saving ? "Bezig..." : notAttended ? "Opslaan als niet gedaan" : done ? "Wijzigingen opslaan" : "Opslaan"}
                           </button>
-                          {done && (
+                          {done && !notAttended && (
                             <button
                               type="button"
                               onClick={() => setEntryToDelete(entry)}

@@ -6,7 +6,8 @@ import InitialsLock from "@/components/InitialsLock";
 import ScalePicker from "@/components/ScalePicker";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { ATHLETE_PIN, WELLNESS_LABELS } from "@/lib/constants";
-import { WELLNESS_COLOR_RANGE } from "@/lib/colors";
+import { WELLNESS_COLOR_RANGE, scaleColor } from "@/lib/colors";
+import { SLEEP_MIN, SLEEP_MAX, SLEEP_STEP, sleepLabel } from "@/lib/sleep";
 import {
   fetchWellnessEntriesByInitials,
   createWellnessEntry,
@@ -41,6 +42,35 @@ function ScoreField({ label, value, onChange }) {
   );
 }
 
+// Slaap-schuifbalk (5u of minder t/m 10u of meer). Kleur loopt van rood (weinig slaap)
+// naar groen (veel slaap) - het omgekeerde van de WELLNESS_COLOR_RANGE-richting, want
+// bij slaap is een hoge waarde juist goed.
+function SleepField({ value, onChange }) {
+  const { css } = value != null ? scaleColor(value, SLEEP_MIN, SLEEP_MAX, WELLNESS_COLOR_RANGE.to, WELLNESS_COLOR_RANGE.from) : {};
+  return (
+    <div>
+      <div className="mb-2 flex items-center justify-between text-sm text-subtext">
+        <span>Slaap</span>
+        <span className="font-semibold text-fg">{value == null ? "Nog niet ingesteld" : sleepLabel(value)}</span>
+      </div>
+      <input
+        type="range"
+        min={SLEEP_MIN}
+        max={SLEEP_MAX}
+        step={SLEEP_STEP}
+        value={value ?? (SLEEP_MIN + SLEEP_MAX) / 2}
+        onChange={(e) => onChange(Number(e.target.value))}
+        style={value != null ? { accentColor: css } : undefined}
+        className="w-full accent-subtext"
+      />
+      <div className="mt-1 flex justify-between text-xs text-subtext">
+        <span>5-</span>
+        <span>10+</span>
+      </div>
+    </div>
+  );
+}
+
 function WellnessFormContent() {
   const [initials, setInitials] = useState("");
   const [entries, setEntries] = useState([]);
@@ -52,6 +82,7 @@ function WellnessFormContent() {
   const [soreness, setSoreness] = useState(null);
   const [stress, setStress] = useState(null);
   const [fatigue, setFatigue] = useState(null);
+  const [sleepHours, setSleepHours] = useState(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
 
@@ -102,12 +133,13 @@ function WellnessFormContent() {
     setSoreness(entry ? entry.soreness : null);
     setStress(entry ? entry.stress : null);
     setFatigue(entry ? entry.fatigue : null);
+    setSleepHours(entry ? entry.sleep_hours : null);
     setSaveError("");
   }
 
   async function handleSave(date) {
-    if (!soreness || !stress || !fatigue) {
-      setSaveError("Vul alle drie de scores in.");
+    if (!soreness || !stress || !fatigue || sleepHours == null) {
+      setSaveError("Vul alle scores in (incl. slaap).");
       return;
     }
     setSaving(true);
@@ -115,9 +147,9 @@ function WellnessFormContent() {
     try {
       const entry = entryByDate.get(date);
       if (entry) {
-        await updateWellnessEntry(entry.id, { soreness, stress, fatigue });
+        await updateWellnessEntry(entry.id, { soreness, stress, fatigue, sleep_hours: sleepHours });
       } else {
-        await createWellnessEntry({ initials, date, soreness, stress, fatigue });
+        await createWellnessEntry({ initials, date, soreness, stress, fatigue, sleep_hours: sleepHours });
       }
       setOpenDate(null);
       setRefreshTick((t) => t + 1);
@@ -179,7 +211,9 @@ function WellnessFormContent() {
                   <div className="flex items-center justify-between gap-3">
                     <p className="text-sm font-medium text-fg">{formatDateNL(date)}</p>
                     <span className={`shrink-0 text-xs font-semibold ${done ? "text-green-300" : "text-red-300"}`}>
-                      {done ? `Ingevuld (${entry.soreness}/${entry.stress}/${entry.fatigue})` : "Nog invullen"}
+                      {done
+                        ? `Ingevuld (${entry.soreness}/${entry.stress}/${entry.fatigue}, slaap ${sleepLabel(entry.sleep_hours)})`
+                        : "Nog invullen"}
                     </span>
                   </div>
                 </button>
@@ -189,6 +223,7 @@ function WellnessFormContent() {
                     <ScoreField label="Spierpijn" value={soreness} onChange={setSoreness} />
                     <ScoreField label="Stress" value={stress} onChange={setStress} />
                     <ScoreField label="Vermoeidheid" value={fatigue} onChange={setFatigue} />
+                    <SleepField value={sleepHours} onChange={setSleepHours} />
                     {saveError && (
                       <p className="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-300">{saveError}</p>
                     )}

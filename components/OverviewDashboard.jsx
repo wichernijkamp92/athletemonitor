@@ -19,6 +19,7 @@ import { fetchRpeEntries, fetchWellnessEntries, fetchRecords } from "@/lib/api";
 // database (zie lib/api.js: fetchAllExerciseLogs/fetchAllSessionExerciseTargets) voor
 // toekomstige uitbreidingen.
 import { formatDateNL } from "@/lib/date";
+import { sleepLabel } from "@/lib/sleep";
 import {
   withLoad,
   computeLoadStats,
@@ -181,7 +182,9 @@ export default function OverviewDashboard() {
         id: `wellness-${e.id}`,
         date: e.date,
         type: "Welzijn",
-        detail: `Spierpijn ${e.soreness}, stress ${e.stress}, vermoeidheid ${e.fatigue}`,
+        detail: `Spierpijn ${e.soreness}, stress ${e.stress}, vermoeidheid ${e.fatigue}, slaap ${sleepLabel(
+          e.sleep_hours
+        )}`,
       })
     );
     athleteRecords.forEach((r) => {
@@ -321,10 +324,11 @@ export default function OverviewDashboard() {
           {/* Welzijn */}
           <section className="space-y-3">
             <h2 className="font-semibold text-fg">Welzijn</h2>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
               <Card label="Spierpijn" value={latestWellness ? latestWellness.soreness : "—"} />
               <Card label="Stress" value={latestWellness ? latestWellness.stress : "—"} />
               <Card label="Vermoeidheid" value={latestWellness ? latestWellness.fatigue : "—"} />
+              <Card label="Slaap" value={latestWellness ? sleepLabel(latestWellness.sleep_hours) : "—"} />
             </div>
             {wellnessChartData.length > 0 && (
               <div className="h-64 rounded-xl bg-panel p-4">
